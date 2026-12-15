@@ -1,0 +1,843 @@
+; ZBTPRE.MAC - R800 pre-computation model probe (standalone .COM)
+;
+; Tests the pre-computation (look-ahead multiply) model of the
+; R800: the hypothesis that every register write lets the CPU
+; pre-compute and stash products against the current partner
+; registers, and that a multiply instruction is fast when its
+; product was stashed by an earlier write (hit) and slow when
+; it has to compute on the spot (miss).
+;
+; Timing machinery follows ZBTIME: turboR system timer
+; (ports E6h/E7h, one tick = 3.911 usec = 28.0 SYSCLK cycles),
+; block of pattern copies called in a loop with interrupts
+; disabled, raw deltas printed for offline checks.
+;
+; Two questions are put to the hardware:
+;
+; Q1: does a write to the MULTIPLICAND side (A / HL) trigger
+; pre-computation, or only a write to the MULTIPLIER side
+; (B..L / BC etc.)? Cells H1/M1 (8-bit) and H2/M2 (16-bit)
+; have identical instruction counts and byte lengths; the
+; only difference is the value the multiplicand holds at the
+; moment the multiplier is written:
+;   H1: LD A,2 / LD B,4 / LD A,2 / MULUB A,B
+;       (at the B write, A=2, so 2*4 can be stashed)
+;   M1: LD A,55h / LD B,4 / LD A,2 / MULUB A,B
+;       (at the B write, A=55h, so 2*4 is NOT stashed; the
+;        final LD A,2 only helps if A writes also stash)
+;   H2/M2: the same shape with LD HL / LD BC / MULUW HL,BC.
+; If only multiplier writes stash, H reads fast and M slow.
+;
+; Q2: when a pair load (LD BC,nn) is the last write before
+; the multiply, which products does it stash? Cells P1..P5
+; place the tested write last before the multiply:
+;   P1: LD BC last, then MULUB A,B   (A*B stashed?)
+;   P2: LD BC last, then MULUB A,C   (A*C stashed?)
+;   P3: LD BC last, then MULUW HL,BC (HL*BC stashed?)
+;   P4: LD C,n last, then MULUB A,C  (A*C stashed?)
+;   P5: LD C,n last, then MULUW HL,BC (HL*BC stashed?)
+;
+; Controls: C1 is the plain MULUB A,B stream (known fast,
+; about 1.31 cycles), repeated at the end as C1E (witness).
+; C2/C2R are the ZBTIME hazard pair (multiply + immediate
+; result read, and its consumer-only reference), run in a
+; short-window section like ZBTIME's HAZSEC; they pin the
+; known slow scale (exposed latency about 15.3 cycles).
+;
+; Every pattern repeats inside the block, re-establishing
+; its operands on each repetition, so the loop runs in a
+; steady state: a MULUW cell reloads HL at the top of its
+; pattern because MULUW destroys HL.
+;
+; Main-section scale matches the ZBTIME stream cells:
+; 32 pattern copies per block call, 8192 calls, i.e.
+; 262144 multiplies per cell. A slow cell at that scale
+; overflows the 16-bit timer (about 470k ticks), so the
+; main section uses MXRUN: the window runs unbroken, but
+; the timer is read every 256 calls and the sub-deltas
+; (each far below 65536 ticks) are accumulated into a
+; 32-bit total. T and N are printed as 8 hex digits.
+;   CYC (printed) = (T - EMPTYX) * 28.0 / (32 * 8192)
+; CYC is cycles per pattern repetition = per multiply,
+; INCLUDING the pattern's own LD overhead (the LDs are the
+; decoy writes under test). The multiply-only cost is
+; CYC minus that overhead; the H vs M difference cancels
+; the overhead exactly, because H and M cells are built
+; from the same instructions. Yardsticks from ZBTIME:
+; MULUB fast 1.31 / slow about 15.3, MULUW fast 4.38 /
+; slow about 39.4 (multiply only).
+;
+; Hazard section (REPSH = 1024, own EMPTYH baseline):
+;   exposed = (T_C2 - EMPTYH) * 28.0 / (16 * REPSH)
+;           - (T_C2R - EMPTYH) * 28.0 / (2 * 16 * REPSH)
+;
+; Runs on a turboR in R800 mode under MSX-DOS. The system
+; timer exists only on turboR.
+;
+; Rev.1 (2026-12-14): first version.
+
+	.Z80
+
+BDOS	EQU	0005H
+TIML	EQU	0E6H		; system timer, low byte
+TIMH	EQU	0E7H		; system timer, high byte
+REPSH	EQU	1024		; outer loop count, hazard section
+CHUNK	EQU	256		; calls per sub-window (main)
+NCHNK	EQU	32		; sub-windows per cell: 32*256 = 8192
+UNROLL	EQU	32		; pattern copies per block
+
+	ASEG
+	ORG	0100H
+
+START:
+	LD	SP,STK+256
+	LD	DE,MSGHDR
+	LD	C,09H
+	CALL	BDOS
+	JP	PRESEC
+
+;---------------------------------------------------------------
+; PRESEC: main section. Runner over PRETAB (13-byte records:
+; DW name, DW pattern, DB vlen, DB vcnt, DW bc, DW de,
+; DW hl, DB a). Each cell is timed with MXRUN (32-bit tick
+; total), first with its pattern block, then with the NOP
+; block through the same machinery.
+PRESEC:
+	LD	HL,BLOCK
+	LD	(VBLOCK),HL
+	; EMPTYX baseline: block is a bare RET
+	LD	(HL),0C9H
+	CALL	MXRUN
+	LD	HL,TOT
+	LD	DE,DEMPX
+	LD	BC,4
+	LDIR
+	LD	DE,MSGEMX
+	LD	C,09H
+	CALL	BDOS
+	LD	HL,DEMPX
+	CALL	PRHX32
+	CALL	PRCRLF
+	LD	IX,PRETAB
+PRELP:
+	LD	E,(IX+0)
+	LD	D,(IX+1)
+	LD	A,D
+	OR	E
+	JR	Z,HAZSEC
+	; print the entry name
+	LD	C,09H
+	CALL	BDOS
+	; copy the pattern bytes to VPAT
+	LD	L,(IX+2)
+	LD	H,(IX+3)
+	LD	DE,VPAT
+	LD	A,(IX+4)
+	LD	(VLEN),A
+	LD	B,A
+PREP1:
+	LD	A,(HL)
+	LD	(DE),A
+	INC	HL
+	INC	DE
+	DJNZ	PREP1
+	LD	A,(IX+5)
+	LD	(VCNT),A
+	; stash the operands
+	LD	L,(IX+6)
+	LD	H,(IX+7)
+	LD	(VBC),HL
+	LD	L,(IX+8)
+	LD	H,(IX+9)
+	LD	(VDE),HL
+	LD	L,(IX+10)
+	LD	H,(IX+11)
+	LD	(VHL),HL
+	LD	A,(IX+12)
+	LD	(VA),A
+	; pattern block
+	CALL	FILLP
+	CALL	MXRUN
+	LD	HL,TOT
+	LD	DE,DTOT
+	LD	BC,4
+	LDIR
+	; NOP block (same machinery)
+	CALL	FILLN
+	CALL	MXRUN
+	LD	HL,TOT
+	LD	DE,DNTOT
+	LD	BC,4
+	LDIR
+	; print " T=xxxxxxxx N=xxxxxxxx CYC=nn.nn"
+	LD	DE,MSGT
+	LD	C,09H
+	CALL	BDOS
+	LD	HL,DTOT
+	CALL	PRHX32
+	LD	DE,MSGN
+	LD	C,09H
+	CALL	BDOS
+	LD	HL,DNTOT
+	CALL	PRHX32
+	LD	DE,MSGCY
+	LD	C,09H
+	CALL	BDOS
+	CALL	PRCYC
+	CALL	PRCRLF
+	; next entry (record size 13)
+	LD	DE,13
+	ADD	IX,DE
+	JR	PRELP
+
+;---------------------------------------------------------------
+; HAZSEC: control section, a ZBTIME HAZSEC clone at
+; REPSH = 1024 with its own EMPTYH baseline. Records are
+; 13 bytes: DW name, DB pat0..pat3, DW bc, DW de, DW hl,
+; DB a. The pattern is repeated 16 times per block.
+HAZSEC:
+	LD	DE,MSGHZ
+	LD	C,09H
+	CALL	BDOS
+	LD	HL,REPSH
+	LD	(VREPS),HL
+	LD	HL,BLOCK
+	LD	(VBLOCK),HL
+	LD	(HL),0C9H
+	CALL	MEASURE
+	LD	(DMPH),HL
+	LD	DE,MSGEH
+	LD	C,09H
+	CALL	BDOS
+	LD	HL,(DMPH)
+	CALL	PRHEX16
+	CALL	PRCRLF
+	LD	IX,HAZTAB
+HZLP:
+	LD	E,(IX+0)
+	LD	D,(IX+1)
+	LD	A,D
+	OR	E
+	JR	Z,EXIT
+	; print the entry name
+	LD	C,09H
+	CALL	BDOS
+	; stash the 4 pattern bytes and the operands
+	LD	A,(IX+2)
+	LD	(VPAT),A
+	LD	A,(IX+3)
+	LD	(VPAT+1),A
+	LD	A,(IX+4)
+	LD	(VPAT+2),A
+	LD	A,(IX+5)
+	LD	(VPAT+3),A
+	LD	L,(IX+6)
+	LD	H,(IX+7)
+	LD	(VBC),HL
+	LD	L,(IX+8)
+	LD	H,(IX+9)
+	LD	(VDE),HL
+	LD	L,(IX+10)
+	LD	H,(IX+11)
+	LD	(VHL),HL
+	LD	A,(IX+12)
+	LD	(VA),A
+	; hazard block
+	CALL	FILLH
+	CALL	MEASURE
+	LD	(DT),HL
+	; NOP block (same machinery)
+	CALL	FILLN
+	CALL	MEASURE
+	LD	(DN),HL
+	; print " T=xxxx N=xxxx"
+	LD	DE,MSGT
+	LD	C,09H
+	CALL	BDOS
+	LD	HL,(DT)
+	CALL	PRHEX16
+	LD	DE,MSGN
+	LD	C,09H
+	CALL	BDOS
+	LD	HL,(DN)
+	CALL	PRHEX16
+	CALL	PRCRLF
+	; next entry (record size 13)
+	LD	DE,13
+	ADD	IX,DE
+	JR	HZLP
+EXIT:
+	LD	C,00H
+	CALL	BDOS
+	JP	START		; not reached
+
+;---------------------------------------------------------------
+; FILLP: fill the block at (VBLOCK) with VCNT copies of the
+; VLEN-byte pattern in VPAT, then RET.
+; FILLN: same with NOP pairs (64 NOPs).
+; FILLH: fill with UNROLL/2 copies of the 4-byte VPAT pattern.
+FILLP:
+	LD	HL,(VBLOCK)
+	LD	A,(VCNT)
+	LD	B,A
+FP1:
+	LD	DE,VPAT
+	LD	A,(VLEN)
+	LD	C,A
+FP2:
+	LD	A,(DE)
+	LD	(HL),A
+	INC	DE
+	INC	HL
+	DEC	C
+	JR	NZ,FP2
+	DJNZ	FP1
+	LD	(HL),0C9H
+	RET
+FILLN:
+	LD	HL,(VBLOCK)
+	LD	B,UNROLL*2
+FN1:
+	LD	(HL),00H
+	INC	HL
+	DJNZ	FN1
+	LD	(HL),0C9H
+	RET
+FILLH:
+	LD	HL,(VBLOCK)
+	LD	B,UNROLL/2
+FH1:
+	LD	A,(VPAT)
+	LD	(HL),A
+	INC	HL
+	LD	A,(VPAT+1)
+	LD	(HL),A
+	INC	HL
+	LD	A,(VPAT+2)
+	LD	(HL),A
+	INC	HL
+	LD	A,(VPAT+3)
+	LD	(HL),A
+	INC	HL
+	DJNZ	FH1
+	LD	(HL),0C9H
+	RET
+; DOCALL: call the block at (VBLOCK), preserving all
+; registers (the operands ride in BC / DE / HL / A).
+DOCALL:
+	PUSH	HL
+	LD	HL,(VBLOCK)
+	EX	(SP),HL
+	RET
+
+;---------------------------------------------------------------
+; MXRUN: main-section measurement. Runs the block for
+; NCHNK * CHUNK calls (8192) with interrupts disabled, in
+; one unbroken stretch, but reads the timer at every chunk
+; boundary and accumulates the sub-deltas into the 32-bit
+; TOT, so a slow cell cannot wrap the 16-bit timer.
+; Operands are reloaded from VBC/VDE/VHL/VA at each chunk
+; (RDTIM clobbers BC and A); inside a chunk the loop is
+; ZBTIME's MEASURE loop, A restored from (VA) per call.
+MXRUN:
+	DI
+	LD	HL,0
+	LD	(TOT),HL
+	LD	(TOT+2),HL
+	LD	A,NCHNK
+	LD	(VCNTR),A
+MXCH:
+	CALL	RDTIM		; BC = t0
+	LD	(T0),BC
+	LD	BC,(VBC)
+	LD	DE,(VDE)
+	LD	HL,(VHL)
+	LD	A,(VA)
+	EXX
+	LD	DE,CHUNK
+	EXX
+MXLP:
+	CALL	DOCALL
+	EXX
+	DEC	DE
+	LD	A,D
+	OR	E
+	EXX
+	JR	Z,MXDN
+	LD	A,(VA)		; restore A (counter check clobbered it)
+	JR	MXLP
+MXDN:
+	CALL	RDTIM		; BC = t1
+	LD	HL,(T0)
+	EX	DE,HL
+	LD	H,B
+	LD	L,C
+	OR	A
+	SBC	HL,DE		; HL = chunk delta (< 65536)
+	LD	A,(TOT)
+	ADD	A,L
+	LD	(TOT),A
+	LD	A,(TOT+1)
+	ADC	A,H
+	LD	(TOT+1),A
+	LD	A,(TOT+2)
+	ADC	A,0
+	LD	(TOT+2),A
+	LD	A,(TOT+3)
+	ADC	A,0
+	LD	(TOT+3),A
+	LD	A,(VCNTR)
+	DEC	A
+	LD	(VCNTR),A
+	JR	NZ,MXCH
+	EI
+	RET
+
+;---------------------------------------------------------------
+; MEASURE: ZBTIME's 16-bit measurement, used by the hazard
+; section. Returns HL = timer tick delta.
+MEASURE:
+	DI
+	CALL	RDTIM		; BC = t0
+	LD	(T0),BC
+	LD	BC,(VBC)
+	LD	DE,(VDE)
+	LD	HL,(VHL)
+	LD	A,(VA)
+	EXX
+	LD	DE,(VREPS)
+	EXX
+MLP:
+	CALL	DOCALL
+	EXX
+	DEC	DE
+	LD	A,D
+	OR	E
+	EXX
+	JR	Z,MDONE
+	LD	A,(VA)		; restore A (counter check clobbered it)
+	JR	MLP
+MDONE:
+	CALL	RDTIM		; BC = t1
+	EI
+	LD	HL,(T0)
+	EX	DE,HL
+	LD	H,B
+	LD	L,C
+	OR	A
+	SBC	HL,DE
+	RET
+
+;---------------------------------------------------------------
+; RDTIM: read the 16-bit system timer into BC, retrying until
+; two low-byte reads agree (no rollover in between).
+RDTIM:
+	IN	A,(TIML)
+	LD	C,A
+	IN	A,(TIMH)
+	LD	B,A
+	IN	A,(TIML)
+	CP	C
+	JR	NZ,RDTIM
+	RET
+
+;---------------------------------------------------------------
+; PRCYC: print (DTOT - DEMPX) * 2800 >> 18 as "nn.nn".
+; That is (T - EMPTYX) * 28.0 * 100 / (32 * 8192), the
+; cycles per multiply in hundredths, pattern LD overhead
+; included. 2800 = bits 4,5,6,7,9,11; shift-add over the
+; multiplier bits, all arithmetic 32-bit in memory.
+PRCYC:
+	; DIFF = DTOT - DEMPX (32-bit)
+	LD	IX,DIFF
+	LD	HL,DTOT
+	LD	DE,DEMPX
+	OR	A
+	LD	B,4
+PCY1:
+	LD	A,(HL)
+	EX	DE,HL
+	SBC	A,(HL)
+	EX	DE,HL
+	LD	(IX+0),A
+	INC	HL
+	INC	DE
+	INC	IX
+	DJNZ	PCY1
+	; RESB = DIFF * 2800
+	LD	HL,0
+	LD	(RESB),HL
+	LD	(RESB+2),HL
+	LD	HL,DIFF
+	LD	DE,TMPB
+	LD	BC,4
+	LDIR
+	LD	DE,2800
+	LD	C,16
+PCY2:
+	LD	A,E
+	AND	01H
+	JR	Z,PCY3
+	CALL	ADD32
+PCY3:
+	CALL	SHL32
+	SRL	D
+	RR	E
+	DEC	C
+	JR	NZ,PCY2
+	; hundredths = RESB >> 18
+	LD	A,(RESB+2)
+	LD	L,A
+	LD	A,(RESB+3)
+	LD	H,A		; HL = RESB >> 16
+	SRL	H
+	RR	L
+	SRL	H
+	RR	L		; HL = hundredths
+	; print HL / 100, '.', then HL % 100 as two digits
+	LD	B,0
+PCY4:
+	LD	DE,-100
+	PUSH	HL
+	ADD	HL,DE
+	JR	NC,PCY5		; HL was < 100: restore and stop
+	POP	AF		; discard the saved copy
+	INC	B
+	JR	PCY4
+PCY5:
+	POP	HL		; HL = remainder (< 100)
+	LD	A,B
+	CALL	PRDEC
+	LD	A,2EH		; '.'
+	CALL	PRCHR
+	LD	A,L		; remainder: print tens then ones
+	LD	B,0
+PCY6:
+	CP	10
+	JR	C,PCY7
+	SUB	10
+	INC	B
+	JR	PCY6
+PCY7:
+	PUSH	AF
+	LD	A,B
+	ADD	A,30H
+	CALL	PRCHR
+	POP	AF
+	ADD	A,30H
+	JP	PRCHR
+; ADD32: RESB = RESB + TMPB (4 bytes).
+ADD32:
+	LD	HL,TMPB
+	LD	DE,RESB
+	OR	A
+	LD	B,4
+ADL1:
+	LD	A,(DE)
+	ADC	A,(HL)
+	LD	(DE),A
+	INC	HL
+	INC	DE
+	DJNZ	ADL1
+	RET
+; SHL32: TMPB = TMPB << 1 (4 bytes).
+SHL32:
+	LD	HL,TMPB
+	OR	A
+	LD	B,4
+SHL1:
+	RL	(HL)
+	INC	HL
+	DJNZ	SHL1
+	RET
+; PRDEC: print A (0..99) as decimal, no leading zero.
+PRDEC:
+	LD	B,0
+PRD1:
+	CP	10
+	JR	C,PRD2
+	SUB	10
+	INC	B
+	JR	PRD1
+PRD2:
+	PUSH	AF
+	LD	A,B
+	OR	A
+	JR	Z,PRD3
+	ADD	A,30H
+	CALL	PRCHR
+PRD3:
+	POP	AF
+	ADD	A,30H
+	JP	PRCHR
+; PRCHR: print the character in A (BDOS function 2).
+PRCHR:
+	LD	E,A
+	LD	C,02H
+	JP	BDOS
+
+;---------------------------------------------------------------
+; PRHX32: print the 32-bit little-endian value at (HL)
+; as eight hex digits.
+PRHX32:
+	INC	HL
+	INC	HL
+	INC	HL
+	LD	A,(HL)
+	CALL	PRHEX8
+	DEC	HL
+	LD	A,(HL)
+	CALL	PRHEX8
+	DEC	HL
+	LD	A,(HL)
+	CALL	PRHEX8
+	DEC	HL
+	LD	A,(HL)
+	JP	PRHEX8
+; PRHEX16: print HL as four hex digits (BDOS function 2).
+; The value is copied to memory first: no live register other
+; than the guarded A may cross a BDOS call.
+PRHEX16:
+	LD	(PVAL),HL
+	LD	A,(PVAL+1)
+	CALL	PRHEX8
+	LD	A,(PVAL)
+PRHEX8:
+	PUSH	AF
+	SRL	A
+	SRL	A
+	SRL	A
+	SRL	A
+	CALL	PRNIB
+	POP	AF
+PRNIB:
+	AND	0FH
+	ADD	A,90H
+	DAA
+	ADC	A,40H
+	DAA
+	LD	E,A
+	LD	C,02H
+	JP	BDOS
+PRCRLF:
+	LD	DE,MSGCRLF
+	LD	C,09H
+	JP	BDOS
+
+;---------------------------------------------------------------
+MSGHDR:
+	DB	'ZBTPRE - R800 PRECOMPUTE MODEL PROBE (SYSTEM TIMER)',13,10,'$'
+MSGEMX:
+	DB	'EMPTYX=$'
+MSGHZ:
+	DB	'-- HAZARD CONTROL (SHORT WINDOW) --',13,10,'$'
+MSGEH:
+	DB	'EMPTYH=$'
+MSGT:
+	DB	' T=$'
+MSGN:
+	DB	' N=$'
+MSGCY:
+	DB	' CYC=$'
+MSGCRLF:
+	DB	13,10,'$'
+
+VPAT:
+	DS	16
+VBLOCK:
+	DS	2
+VCNT:
+	DS	1
+VLEN:
+	DS	1
+VBC:
+	DS	2
+VDE:
+	DS	2
+VHL:
+	DS	2
+VA:
+	DS	1
+VREPS:
+	DS	2
+VCNTR:
+	DS	1
+T0:
+	DS	2
+DT:
+	DS	2
+DN:
+	DS	2
+DMPH:
+	DS	2
+PVAL:
+	DS	2
+TOT:
+	DS	4
+DTOT:
+	DS	4
+DNTOT:
+	DS	4
+DEMPX:
+	DS	4
+DIFF:
+	DS	4
+RESB:
+	DS	4
+TMPB:
+	DS	4
+BLOCK:
+	DS	512
+STK:
+	DS	256
+
+;---------------------------------------------------------------
+; Patterns. One repetition each; the block holds 32 copies.
+QC1:
+	DB	0EDH,0C1H		; MULUB A,B
+QH1:
+	DB	03EH,002H		; LD A,2
+	DB	006H,004H		; LD B,4
+	DB	03EH,002H		; LD A,2
+	DB	0EDH,0C1H		; MULUB A,B
+QM1:
+	DB	03EH,055H		; LD A,55h
+	DB	006H,004H		; LD B,4
+	DB	03EH,002H		; LD A,2
+	DB	0EDH,0C1H		; MULUB A,B
+QH2:
+	DB	021H,002H,002H		; LD HL,0202h
+	DB	001H,004H,004H		; LD BC,0404h
+	DB	021H,002H,002H		; LD HL,0202h
+	DB	0EDH,0C3H		; MULUW HL,BC
+QM2:
+	DB	021H,055H,055H		; LD HL,5555h
+	DB	001H,004H,004H		; LD BC,0404h
+	DB	021H,002H,002H		; LD HL,0202h
+	DB	0EDH,0C3H		; MULUW HL,BC
+QP1:
+	DB	03EH,012H		; LD A,12h
+	DB	001H,056H,004H		; LD BC,0456h
+	DB	0EDH,0C1H		; MULUB A,B
+QP2:
+	DB	03EH,012H		; LD A,12h
+	DB	001H,056H,004H		; LD BC,0456h
+	DB	0EDH,0C9H		; MULUB A,C
+QP3:
+	DB	021H,023H,001H		; LD HL,0123h
+	DB	001H,056H,004H		; LD BC,0456h
+	DB	0EDH,0C3H		; MULUW HL,BC
+QP4:
+	DB	03EH,012H		; LD A,12h
+	DB	00EH,056H		; LD C,56h
+	DB	0EDH,0C9H		; MULUB A,C
+QP5:
+	DB	021H,023H,001H		; LD HL,0123h
+	DB	006H,004H		; LD B,04h
+	DB	00EH,056H		; LD C,56h
+	DB	0EDH,0C3H		; MULUW HL,BC
+
+;---------------------------------------------------------------
+; Main table. Record: DW name, DW pattern, DB vlen,
+; DB vcnt, DW bc, DW de, DW hl, DB a. Zero name ends it.
+PRETAB:
+	DW	NC1
+	DW	QC1
+	DB	2,32
+	DW	03400H,0225AH,0BEEFH
+	DB	012H
+	DW	NH1
+	DW	QH1
+	DB	8,32
+	DW	00400H,00000H,00000H
+	DB	002H
+	DW	NM1
+	DW	QM1
+	DB	8,32
+	DW	00400H,00000H,00000H
+	DB	002H
+	DW	NH2
+	DW	QH2
+	DB	11,32
+	DW	00404H,00000H,00202H
+	DB	012H
+	DW	NM2
+	DW	QM2
+	DB	11,32
+	DW	00404H,00000H,00202H
+	DB	012H
+	DW	NP1
+	DW	QP1
+	DB	7,32
+	DW	00456H,00000H,00000H
+	DB	012H
+	DW	NP2
+	DW	QP2
+	DB	7,32
+	DW	00456H,00000H,00000H
+	DB	012H
+	DW	NP3
+	DW	QP3
+	DB	8,32
+	DW	00456H,00000H,00123H
+	DB	012H
+	DW	NP4
+	DW	QP4
+	DB	6,32
+	DW	00056H,00000H,00000H
+	DB	012H
+	DW	NP5
+	DW	QP5
+	DB	9,32
+	DW	00456H,00000H,00123H
+	DB	012H
+	DW	NC1E
+	DW	QC1
+	DB	2,32
+	DW	03400H,0225AH,0BEEFH
+	DB	012H
+	DW	0
+
+NC1:
+	DB	'C1 STREAM MULUB A,B (FAST CTRL)$'
+NH1:
+	DB	'H1 LD A,2/LD B,4/LD A,2/MULUB$'
+NM1:
+	DB	'M1 LD A,55/LD B,4/LD A,2/MULUB$'
+NH2:
+	DB	'H2 LD HL,0202/LD BC,0404/LD HL,0202/MULUW$'
+NM2:
+	DB	'M2 LD HL,5555/LD BC,0404/LD HL,0202/MULUW$'
+NP1:
+	DB	'P1 LD A,12/LD BC,0456/MULUB A,B$'
+NP2:
+	DB	'P2 LD A,12/LD BC,0456/MULUB A,C$'
+NP3:
+	DB	'P3 LD HL,0123/LD BC,0456/MULUW$'
+NP4:
+	DB	'P4 LD A,12/LD C,56/MULUB A,C$'
+NP5:
+	DB	'P5 LD HL,0123/LD B,04/LD C,56/MULUW$'
+NC1E:
+	DB	'C1E STREAM MULUB A,B (END WITNESS)$'
+
+;---------------------------------------------------------------
+; Hazard control table (ZBTIME NH1/NR1, unchanged).
+; Record: DW name, DB pat0..pat3, DW bc, DW de, DW hl, DB a.
+HAZTAB:
+	DW	NC2
+	DB	0EDH,0C1H,07CH,07DH
+	DW	00456H,00567H,00123H
+	DB	012H
+	DW	NC2R
+	DB	07CH,07DH,07CH,07DH
+	DW	00456H,00567H,00123H
+	DB	012H
+	DW	0
+
+NC2:
+	DB	'C2 MULUB;LD A,H;LD A,L (SLOW CTRL)$'
+NC2R:
+	DB	'C2R LD A,H;LD A,L (REF)$'
+
+	END

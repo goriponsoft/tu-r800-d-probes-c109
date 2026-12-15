@@ -1,0 +1,206 @@
+; ZBTUND.MAC - test table: undefined / undocumented (DRAFT)
+;
+; DRAFT STATUS (2026-11-27): not yet linked into ZBENCH.COM
+; and no real-hardware golden exists for these cases.
+; SUPERSEDED AS A DELIVERABLE 2026-12-02: split into
+; ZBTUNQ / ZBTUNP / ZBTUNN / ZBTUNR (splitUND.py) and
+; captured through four isolated COMs, so a runaway in
+; one group cannot lose the others. This combined file
+; remains the generation source (genUND.py).
+; Encodings were verified on uCsim for group Q only (see
+; hidden_files/build/checkUND.py): uCsim's decoder stops
+; on the group N / P encodings, so for those, real
+; hardware is the sole arbiter. Expected values follow
+; the documented undocumented-Z80 model and real hardware
+; remains the arbiter, exactly as with the landed tables.
+;
+; Coverage: unassigned ED second bytes as 2-byte NOPs
+; (group N, 12 cases), DD / FD prefixes before instructions
+; that do not use HL (group P, 8 cases - the prefix is
+; consumed and the base instruction runs unchanged), and
+; undocumented IXH / IXL / IYH / IYL operations made
+; observable through LD A,IXH / LD A,IYL (group Q, 4 cases).
+; Record layout is in ZBCORE.MAC.
+;
+; NOT covered, deliberately (see genUND.py): the ED 70h-77h
+; port family (device dependent), repeated prefixes and
+; prefixes before jumps (no extra state / v2 runner),
+; DD CB / FD CB and CB SLL (already in ZBTXCB / ZBTCB).
+;
+; Register-mixup principle (DESIGN.md): HL, IX and IY hold
+; mutually distinct decoys (1234h / 5678h / 9ABCh) and the
+; non-target bytes of BC / DE are A5h / 5Ah. For group N
+; the principle is decoy integrity: a NOP that is wrongly
+; decoded into some operation shows up in a captured
+; register or flag. For group P the decoys catch a prefix
+; that wrongly substitutes IX / IY for HL or for a plain
+; register operand. For group Q the two index registers
+; carry different halves (56h/78h vs 9Ah/BCh), so an
+; IX<->IY mixup changes both A and the captured word.
+;
+; Model notes:
+; - Group N: all registers and flags preserved exactly.
+;   N8 (ED A4h) and N9 (ED B5h) sit between the assigned
+;   block encodings; if real hardware shows block-like
+;   behaviour there instead of a NOP, that is a finding
+;   and these two cases are the ones that would show it.
+; - Group P: flags are exactly those of the base
+;   instruction (loads preserve F; ADD/SUB/CP compute it,
+;   with CP taking XF/YF from the operand, as in ZBT8).
+; - Group Q: LD IXH,n / LD IYL,n and LD A,IXH / LD A,IYL
+;   preserve F. DEC IXH computes F like DEC r (C preserved).
+;   ADD A,IYH computes F like ADD A,r.
+
+	.Z80
+	PUBLIC	ZBTUND
+
+	CSEG
+ZBTUND:
+; N1: ED 00H (unassigned) - 2-byte NOP, all registers and F=A5H preserved
+	DB	'N','1'
+	DB	3,0
+	DW	3CA5H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,00H,00H,00H,00H,00H,00H,00H
+; N2: ED 13H (unassigned) - 2-byte NOP, all registers and F=FFH preserved
+	DB	'N','2'
+	DB	3,0
+	DW	00FFH,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,13H,00H,00H,00H,00H,00H,00H
+; N3: ED 27H (unassigned) - 2-byte NOP, all registers and F=5AH preserved
+	DB	'N','3'
+	DB	3,0
+	DW	805AH,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,27H,00H,00H,00H,00H,00H,00H
+; N4: ED 3FH (unassigned) - 2-byte NOP, all registers and F=01H preserved
+	DB	'N','4'
+	DB	3,0
+	DW	2801H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,3FH,00H,00H,00H,00H,00H,00H
+; N5: ED 82H (unassigned) - 2-byte NOP, all registers and F=C0H preserved
+	DB	'N','5'
+	DB	3,0
+	DW	0FFC0H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,82H,00H,00H,00H,00H,00H,00H
+; N6: ED 93H (unassigned) - 2-byte NOP, all registers and F=3CH preserved
+	DB	'N','6'
+	DB	3,0
+	DW	5A3CH,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,93H,00H,00H,00H,00H,00H,00H
+; N7: ED 9EH (unassigned) - 2-byte NOP, all registers and F=96H preserved
+	DB	'N','7'
+	DB	3,0
+	DW	0A596H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,9EH,00H,00H,00H,00H,00H,00H
+; N8: ED A4H (unassigned) - 2-byte NOP, all registers and F=69H preserved (between block encodings - see header)
+	DB	'N','8'
+	DB	3,0
+	DW	1169H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0A4H,00H,00H,00H,00H,00H,00H
+; N9: ED B5H (unassigned) - 2-byte NOP, all registers and F=87H preserved (between block encodings - see header)
+	DB	'N','9'
+	DB	3,0
+	DW	2287H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0B5H,00H,00H,00H,00H,00H,00H
+; NA: ED C2H (unassigned) - 2-byte NOP, all registers and F=42H preserved
+	DB	'N','A'
+	DB	3,0
+	DW	9942H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0C2H,00H,00H,00H,00H,00H,00H
+; NB: ED D7H (unassigned) - 2-byte NOP, all registers and F=18H preserved
+	DB	'N','B'
+	DB	3,0
+	DW	0C318H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0D7H,00H,00H,00H,00H,00H,00H
+; NC: ED FEH (unassigned) - 2-byte NOP, all registers and F=E7H preserved
+	DB	'N','C'
+	DB	3,0
+	DW	7EE7H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0FEH,00H,00H,00H,00H,00H,00H
+; P1: DD + LD B,5AH - prefix ignored, B=5AH, F=A5H preserved
+	DB	'P','1'
+	DB	3,0
+	DW	3CA5H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,3,0DDH,06H,5AH,00H,00H,00H,00H,00H
+; P2: FD + LD C,0C3H - prefix ignored, C=0C3H, F=5AH preserved
+	DB	'P','2'
+	DB	3,0
+	DW	3C5AH,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,3,0FDH,0EH,0C3H,00H,00H,00H,00H,00H
+; P3: DD + LD D,3CH - prefix ignored, D=3CH, F=FFH preserved
+	DB	'P','3'
+	DB	3,0
+	DW	3CFFH,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,3,0DDH,16H,3CH,00H,00H,00H,00H,00H
+; P4: FD + LD A,99H - prefix ignored, A=99H, F=00H preserved
+	DB	'P','4'
+	DB	3,0
+	DW	1100H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,3,0FDH,3EH,99H,00H,00H,00H,00H,00H
+; P5: DD + ADD A,B - A=10H+11H=21H, F=20H
+	DB	'P','5'
+	DB	3,0
+	DW	1000H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0DDH,80H,00H,00H,00H,00H,00H,00H
+; P6: FD + ADD A,A - A=84H+84H=08H, F=0DH
+	DB	'P','6'
+	DB	3,0
+	DW	8400H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0FDH,87H,00H,00H,00H,00H,00H,00H
+; P7: DD + SUB B - A=30H-11H=1FH, F=1AH
+	DB	'P','7'
+	DB	3,0
+	DW	3000H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0DDH,90H,00H,00H,00H,00H,00H,00H
+; P8: FD + CP B - A=30H preserved, F=12H (XF/YF from B)
+	DB	'P','8'
+	DB	3,0
+	DW	3000H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0FDH,0B8H,00H,00H,00H,00H,00H,00H
+; Q1: LD IXH,5AH / LD A,IXH - A=5AH, IX=5A78H, F=A5H preserved
+	DB	'Q','1'
+	DB	3,0
+	DW	00A5H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,5,0DDH,26H,5AH,0DDH,7CH,00H,00H,00H
+; Q2: LD IYL,0A5H / LD A,IYL - A=0A5H, IY=9AA5H, F=5AH preserved
+	DB	'Q','2'
+	DB	3,0
+	DW	005AH,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,5,0FDH,2EH,0A5H,0FDH,7DH,00H,00H,00H
+; Q3: DEC IXH / LD A,IXH - A=55H, IX=5578H, F=03H (DEC r form, C preserved)
+	DB	'Q','3'
+	DB	3,0
+	DW	0001H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,4,0DDH,25H,0DDH,7CH,00H,00H,00H,00H
+; Q4: ADD A,IYH - A=10H+9AH=AAH, F=A8H
+	DB	'Q','4'
+	DB	3,0
+	DW	1000H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0FDH,84H,00H,00H,00H,00H,00H,00H
+; end of table
+	DW	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+
+	END

@@ -1,0 +1,672 @@
+;===============================================================
+; ZBTMUL3 - R800 MULUW: byte0 rule probe for the six
+; non-guaranteed encodings (ED D3 / E3 and the mirrors
+; ED CB / DB / EB / FB), with ED C3 / F3 as controls.
+;
+; Rule under test (from the ZBTMUL2 captures, FS-A1ST,
+; 2026-12-01): for a non-guaranteed encoding, the lowest
+; byte of the 32-bit result DE:HL is
+;
+;   byte0 = (low byte of HL) * rr  (mod 256),
+;   rr = the encoding's register field: BC=0 DE=1 HL=2 SP=3
+;
+; Reading: for these encodings the multiplier operand
+; does not reach the array; the rr field value itself
+; acts as the low byte of the multiplier, while the
+; multiplicand low byte arrives normally. The upper
+; bytes are a separate question and are NOT judged
+; here; the full result is printed for the record.
+;
+; Section T1: rule check across contexts. Every encoding
+; runs with 6 HL values under 4 contexts:
+;   A: plain flow (same shape as the ZBTMUL2 singles)
+;   B: primed by 3 MULUW HL,BC and 2 MULUB A,B with
+;      other operand pairs immediately before the case
+;   C: primed by a burst of register writes (no
+;      multiply) immediately before the case
+;   D: the case instruction is executed once with the
+;      same operands first; the second execution counts
+; Broken forms are judged on byte0 only (OK / NG).
+; Controls are judged on the full product (M / X).
+;
+; Section T2: context A only; the partner register
+; alone varies (DE for D3 / DB, BC for CB / C3, SP for
+; FB / F3) with HL fixed, to see whether the partner
+; value reaches the array at all. Full result printed.
+;
+; Output (ASCII, one line per case):
+;   T1 EDC3 A HL=0123 BC=0456 R=xxxxxxxx E=xxxxxxxx M
+;   T1 EDD3 B HL=0234 DE=0567 R=xxxxxxxx B0=xx/xx OK
+;   T2 ... (same shapes; the context field is A)
+; Partner field: BC= / DE= for register partners,
+; DE=0000 (the preload) for the HL forms, SP=xxxx for
+; the SP forms. The printed SP is captured inside the
+; execute slot, so it is the value the instruction
+; itself sees. For the T2 SP cases, SP is set to the
+; table value for the duration of the slot call only
+; (interrupts off); the printed SP is that value
+; minus 2 (the slot call's return-address push).
+;
+; NOTE (release revision): the T2 SP set values were
+; originally D000H/E000H/8000H. Those hung the real
+; machine (the slot call's return-address write hit
+; the machine's memory layout), so this source uses
+; F100H/F400H/F800H instead, the values the
+; diagnostic run completed with. The measured
+; results are invariant to the SP value.
+;
+; First line is "ZBTMUL3", last line is "END".
+; MSX-DOS, turboR R800 mode. No timing is taken.
+; Hex printing preserves HL around BDOS calls (the
+; ZBTMUL2 first-capture bug is not repeated here).
+;===============================================================
+BDOS	EQU	0005H
+
+	.Z80
+	ORG	0100H
+START:
+	LD	SP,STK+256
+	LD	DE,MSGHDR
+	CALL	PRSTR
+	LD	A,1
+	LD	(SECT),A
+	XOR	A
+	LD	(CTX),A
+CTXLP:
+	LD	HL,T1TAB
+	LD	(TP),HL
+	LD	B,48
+T1LP:
+	PUSH	BC
+	CALL	RUNENT
+	POP	BC
+	DJNZ	T1LP
+	LD	A,(CTX)
+	INC	A
+	LD	(CTX),A
+	CP	4
+	JR	NZ,CTXLP
+	LD	A,2
+	LD	(SECT),A
+	XOR	A
+	LD	(CTX),A
+	LD	HL,T2TAB
+	LD	(TP),HL
+	LD	B,28
+T2LP:
+	PUSH	BC
+	CALL	RUNENT
+	POP	BC
+	DJNZ	T2LP
+	LD	DE,MSGFTR
+	CALL	PRSTR
+	LD	C,0
+	JP	BDOS
+
+;---------------------------------------------------------------
+; RUNENT: run the entry at (TP), print its line, TP += 8.
+RUNENT:
+	LD	HL,(TP)
+	LD	A,(HL)
+	LD	(SLOTN+1),A
+	LD	(SLOTS+5),A
+	INC	HL
+	LD	A,(HL)
+	LD	(KIND),A
+	INC	HL
+	LD	A,(HL)
+	LD	(RRF),A
+	INC	HL
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	LD	(DHL),DE
+	INC	HL
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	LD	(DPTN),DE
+	INC	HL
+	INC	HL
+	LD	(TP),HL
+	LD	A,(CTX)
+	CP	1
+	CALL	Z,PRIMEB
+	LD	A,(CTX)
+	CP	2
+	CALL	Z,PRIMEC
+	CALL	EXEC
+	LD	A,(CTX)
+	CP	3
+	CALL	Z,EXEC
+	JP	PRINT
+
+;---------------------------------------------------------------
+; EXEC: load operands by KIND, run the slot, capture
+; DE:HL into SRES (SLOTS also captures SP into SCAPSP).
+EXEC:
+	LD	A,(KIND)
+	AND	3FH
+	CP	3
+	JR	Z,EXSELF
+	CP	2
+	JR	Z,EXSPN
+	CP	5
+	JR	Z,EXSPS
+	CP	1
+	JR	Z,EXDE
+	LD	HL,(DHL)
+	LD	BC,(DPTN)
+	LD	DE,0
+	CALL	SLOTN
+	JR	EXCAP
+EXDE:
+	LD	HL,(DHL)
+	LD	DE,(DPTN)
+	LD	BC,0
+	CALL	SLOTN
+	JR	EXCAP
+EXSELF:
+	LD	HL,(DHL)
+	LD	DE,0
+	LD	BC,0
+	CALL	SLOTN
+	JR	EXCAP
+EXSPN:
+	LD	HL,(DHL)
+	LD	BC,0
+	LD	DE,0
+	CALL	SLOTS
+	JR	EXCAP
+EXSPS:
+	LD	HL,(DHL)
+	LD	BC,0
+	LD	DE,0
+	DI
+	LD	(SAVSP),SP
+	LD	SP,(DPTN)
+	CALL	SLOTS
+	LD	(SRES),HL
+	LD	(SRES+2),DE
+	LD	SP,(SAVSP)
+	EI
+	RET
+EXCAP:
+	LD	(SRES),HL
+	LD	(SRES+2),DE
+	RET
+
+SLOTN:
+	DB	0EDH,0C3H
+	RET
+SLOTS:
+	DB	0EDH,073H
+	DW	SCAPSP
+	DB	0EDH,0C3H
+	RET
+
+;---------------------------------------------------------------
+; PRIMEB: 3 MULUW HL,BC + 2 MULUB A,B, other pairs.
+PRIMEB:
+	LD	HL,01111H
+	LD	BC,02222H
+	DB	0EDH,0C3H
+	LD	HL,03333H
+	LD	BC,04444H
+	DB	0EDH,0C3H
+	LD	HL,05555H
+	LD	BC,06666H
+	DB	0EDH,0C3H
+	LD	A,012H
+	LD	B,034H
+	DB	0EDH,0C1H
+	LD	A,056H
+	LD	B,078H
+	DB	0EDH,0C1H
+	RET
+
+; PRIMEC: register-write burst, no multiply.
+PRIMEC:
+	LD	BC,0BEEFH
+	LD	DE,0CAFEH
+	LD	HL,0F00DH
+	EX	DE,HL
+	EXX
+	LD	BC,01357H
+	LD	DE,02468H
+	LD	HL,0ACE0H
+	EXX
+	LD	IX,0ABCDH
+	LD	IY,01234H
+	LD	A,05AH
+	RET
+
+;---------------------------------------------------------------
+; PRINT: emit one result line.
+PRINT:
+	LD	A,(SECT)
+	CP	2
+	LD	DE,MSGT2
+	JR	Z,PS0
+	LD	DE,MSGT1
+PS0:
+	CALL	PRSTR
+	LD	A,(SLOTN+1)
+	LD	HL,ENCTAB
+	LD	B,8
+PS1:
+	CP	(HL)
+	JR	Z,PS2
+	INC	HL
+	INC	HL
+	INC	HL
+	INC	HL
+	DJNZ	PS1
+PS2:
+	INC	HL
+	INC	HL
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	CALL	PRSTR
+	LD	E,' '
+	CALL	PRCH
+	LD	A,(CTX)
+	ADD	A,'A'
+	LD	E,A
+	CALL	PRCH
+	LD	DE,MSGHL
+	CALL	PRSTR
+	LD	HL,(DHL)
+	CALL	PRHEX16
+	LD	E,' '
+	CALL	PRCH
+	LD	A,(KIND)
+	AND	3FH
+	CP	1
+	JR	Z,PPDE
+	CP	3
+	JR	Z,PPDE
+	CP	2
+	JR	Z,PPSP
+	CP	5
+	JR	Z,PPSP
+	LD	DE,MSGBC
+	CALL	PRSTR
+	LD	HL,(DPTN)
+	CALL	PRHEX16
+	JR	PPR
+PPDE:
+	LD	DE,MSGDE
+	CALL	PRSTR
+	LD	HL,(DPTN)
+	CALL	PRHEX16
+	JR	PPR
+PPSP:
+	LD	DE,MSGSP
+	CALL	PRSTR
+	LD	HL,(SCAPSP)
+	CALL	PRHEX16
+PPR:
+	LD	DE,MSGR
+	CALL	PRSTR
+	LD	HL,(SRES+2)
+	CALL	PRHEX16
+	LD	HL,(SRES)
+	CALL	PRHEX16
+	LD	A,(KIND)
+	AND	40H
+	JR	NZ,PCTL
+	LD	DE,MSGB0
+	CALL	PRSTR
+	LD	A,(SRES)
+	CALL	PRHEX8
+	LD	E,'/'
+	CALL	PRCH
+	LD	A,(DHL)
+	LD	B,A
+	LD	A,(RRF)
+	LD	(RRW),A
+	LD	C,0
+	OR	A
+	JR	Z,PX0
+PX1:
+	LD	A,C
+	ADD	A,B
+	LD	C,A
+	LD	A,(RRW)
+	DEC	A
+	LD	(RRW),A
+	JR	NZ,PX1
+PX0:
+	LD	A,C
+	LD	(EXPB),A
+	CALL	PRHEX8
+	LD	E,' '
+	CALL	PRCH
+	LD	A,(SRES)
+	LD	B,A
+	LD	A,(EXPB)
+	CP	B
+	LD	DE,MSGOK
+	JR	Z,PV0
+	LD	DE,MSGNG
+PV0:
+	CALL	PRSTR
+	JP	PRCRLF
+PCTL:
+	LD	HL,(DHL)
+	LD	(OPA),HL
+	LD	A,(KIND)
+	AND	3FH
+	CP	2
+	JR	Z,PCSP
+	CP	5
+	JR	Z,PCSP
+	LD	HL,(DPTN)
+	JR	PC1
+PCSP:
+	LD	HL,(SCAPSP)
+PC1:
+	LD	(OPB),HL
+	CALL	MUL1616
+	LD	DE,MSGE
+	CALL	PRSTR
+	LD	HL,(EXP32+2)
+	CALL	PRHEX16
+	LD	HL,(EXP32)
+	CALL	PRHEX16
+	LD	E,' '
+	CALL	PRCH
+	LD	HL,(SRES)
+	LD	DE,(EXP32)
+	LD	A,H
+	XOR	D
+	LD	B,A
+	LD	A,L
+	XOR	E
+	OR	B
+	JR	NZ,PCX
+	LD	HL,(SRES+2)
+	LD	DE,(EXP32+2)
+	LD	A,H
+	XOR	D
+	LD	B,A
+	LD	A,L
+	XOR	E
+	OR	B
+	JR	NZ,PCX
+	LD	DE,MSGM
+	JR	PC2
+PCX:
+	LD	DE,MSGX
+PC2:
+	CALL	PRSTR
+	JP	PRCRLF
+
+;---------------------------------------------------------------
+; MUL1616: EXP32 = OPA * OPB (software 16x16 -> 32).
+MUL1616:
+	LD	HL,(OPA)
+	LD	(MC16),HL
+	XOR	A
+	LD	(MC16+2),A
+	LD	(MC16+3),A
+	LD	HL,0
+	LD	(EXP32),HL
+	LD	(EXP32+2),HL
+	LD	HL,(OPB)
+	LD	(MT16),HL
+	LD	B,16
+M6LP:
+	LD	HL,(MT16)
+	SRL	H
+	RR	L
+	LD	(MT16),HL
+	JR	NC,M6SK
+	LD	HL,(EXP32)
+	LD	DE,(MC16)
+	ADD	HL,DE
+	LD	(EXP32),HL
+	LD	HL,(EXP32+2)
+	LD	DE,(MC16+2)
+	ADC	HL,DE
+	LD	(EXP32+2),HL
+M6SK:
+	LD	HL,(MC16)
+	ADD	HL,HL
+	LD	(MC16),HL
+	LD	HL,(MC16+2)
+	ADC	HL,HL
+	LD	(MC16+2),HL
+	DJNZ	M6LP
+	RET
+
+;---------------------------------------------------------------
+PRSTR:
+	LD	C,09H
+	JP	BDOS
+PRCRLF:
+	LD	DE,MSGCRLF
+	LD	C,09H
+	JP	BDOS
+PRCH:
+	LD	C,02H
+	JP	BDOS
+
+; PRHEX16: print HL as 4 hex digits. HL is saved and
+; restored around the first byte: MSX-DOS BDOS console
+; output clobbers HL.
+PRHEX16:
+	PUSH	HL
+	LD	A,H
+	CALL	PRHEX8
+	POP	HL
+	LD	A,L
+	CALL	PRHEX8
+	RET
+PRHEX8:
+	PUSH	AF
+	SRL	A
+	SRL	A
+	SRL	A
+	SRL	A
+	CALL	PRNIB
+	POP	AF
+	AND	0FH
+PRNIB:
+	ADD	A,'0'
+	CP	'9'+1
+	JR	C,PRNOK
+	ADD	A,7
+PRNOK:
+	LD	E,A
+	LD	C,02H
+	JP	BDOS
+
+;---------------------------------------------------------------
+MSGHDR:
+	DB	'ZBTMUL3',13,10,'$'
+MSGFTR:
+	DB	'END',13,10,'$'
+MSGCRLF:
+	DB	13,10,'$'
+MSGT1:
+	DB	'T1 $'
+MSGT2:
+	DB	'T2 $'
+MSGHL:
+	DB	' HL=$'
+MSGBC:
+	DB	'BC=$'
+MSGDE:
+	DB	'DE=$'
+MSGSP:
+	DB	'SP=$'
+MSGR:
+	DB	' R=$'
+MSGB0:
+	DB	' B0=$'
+MSGE:
+	DB	' E=$'
+MSGOK:
+	DB	'OK$'
+MSGNG:
+	DB	'NG$'
+MSGM:
+	DB	'M$'
+MSGX:
+	DB	'X$'
+ENCTAB:
+	DB	0C3H,0
+	DW	NMC3
+	DB	0F3H,0
+	DW	NMF3
+	DB	0D3H,0
+	DW	NMD3
+	DB	0E3H,0
+	DW	NME3
+	DB	0CBH,0
+	DW	NMCB
+	DB	0DBH,0
+	DW	NMDB
+	DB	0EBH,0
+	DW	NMEB
+	DB	0FBH,0
+	DW	NMFB
+NMC3:
+	DB	'EDC3$'
+NMF3:
+	DB	'EDF3$'
+NMD3:
+	DB	'EDD3$'
+NME3:
+	DB	'EDE3$'
+NMCB:
+	DB	'EDCB$'
+NMDB:
+	DB	'EDDB$'
+NMEB:
+	DB	'EDEB$'
+NMFB:
+	DB	'EDFB$'
+
+T1TAB:
+	DB	0C3H,040H,000H,000H,000H,056H,004H,000H	; EDC3
+	DB	0C3H,040H,000H,001H,000H,056H,004H,000H	; EDC3
+	DB	0C3H,040H,000H,034H,002H,056H,004H,000H	; EDC3
+	DB	0C3H,040H,000H,045H,003H,056H,004H,000H	; EDC3
+	DB	0C3H,040H,000H,080H,012H,056H,004H,000H	; EDC3
+	DB	0C3H,040H,000H,0FFH,034H,056H,004H,000H	; EDC3
+	DB	0F3H,042H,003H,000H,000H,000H,000H,000H	; EDF3
+	DB	0F3H,042H,003H,001H,000H,000H,000H,000H	; EDF3
+	DB	0F3H,042H,003H,034H,002H,000H,000H,000H	; EDF3
+	DB	0F3H,042H,003H,045H,003H,000H,000H,000H	; EDF3
+	DB	0F3H,042H,003H,080H,012H,000H,000H,000H	; EDF3
+	DB	0F3H,042H,003H,0FFH,034H,000H,000H,000H	; EDF3
+	DB	0D3H,001H,001H,000H,000H,067H,005H,000H	; EDD3
+	DB	0D3H,001H,001H,001H,000H,067H,005H,000H	; EDD3
+	DB	0D3H,001H,001H,034H,002H,067H,005H,000H	; EDD3
+	DB	0D3H,001H,001H,045H,003H,067H,005H,000H	; EDD3
+	DB	0D3H,001H,001H,080H,012H,067H,005H,000H	; EDD3
+	DB	0D3H,001H,001H,0FFH,034H,067H,005H,000H	; EDD3
+	DB	0E3H,003H,002H,000H,000H,000H,000H,000H	; EDE3
+	DB	0E3H,003H,002H,001H,000H,000H,000H,000H	; EDE3
+	DB	0E3H,003H,002H,034H,002H,000H,000H,000H	; EDE3
+	DB	0E3H,003H,002H,045H,003H,000H,000H,000H	; EDE3
+	DB	0E3H,003H,002H,080H,012H,000H,000H,000H	; EDE3
+	DB	0E3H,003H,002H,0FFH,034H,000H,000H,000H	; EDE3
+	DB	0CBH,000H,000H,000H,000H,056H,004H,000H	; EDCB
+	DB	0CBH,000H,000H,001H,000H,056H,004H,000H	; EDCB
+	DB	0CBH,000H,000H,034H,002H,056H,004H,000H	; EDCB
+	DB	0CBH,000H,000H,045H,003H,056H,004H,000H	; EDCB
+	DB	0CBH,000H,000H,080H,012H,056H,004H,000H	; EDCB
+	DB	0CBH,000H,000H,0FFH,034H,056H,004H,000H	; EDCB
+	DB	0DBH,001H,001H,000H,000H,067H,005H,000H	; EDDB
+	DB	0DBH,001H,001H,001H,000H,067H,005H,000H	; EDDB
+	DB	0DBH,001H,001H,034H,002H,067H,005H,000H	; EDDB
+	DB	0DBH,001H,001H,045H,003H,067H,005H,000H	; EDDB
+	DB	0DBH,001H,001H,080H,012H,067H,005H,000H	; EDDB
+	DB	0DBH,001H,001H,0FFH,034H,067H,005H,000H	; EDDB
+	DB	0EBH,003H,002H,000H,000H,000H,000H,000H	; EDEB
+	DB	0EBH,003H,002H,001H,000H,000H,000H,000H	; EDEB
+	DB	0EBH,003H,002H,034H,002H,000H,000H,000H	; EDEB
+	DB	0EBH,003H,002H,045H,003H,000H,000H,000H	; EDEB
+	DB	0EBH,003H,002H,080H,012H,000H,000H,000H	; EDEB
+	DB	0EBH,003H,002H,0FFH,034H,000H,000H,000H	; EDEB
+	DB	0FBH,002H,003H,000H,000H,000H,000H,000H	; EDFB
+	DB	0FBH,002H,003H,001H,000H,000H,000H,000H	; EDFB
+	DB	0FBH,002H,003H,034H,002H,000H,000H,000H	; EDFB
+	DB	0FBH,002H,003H,045H,003H,000H,000H,000H	; EDFB
+	DB	0FBH,002H,003H,080H,012H,000H,000H,000H	; EDFB
+	DB	0FBH,002H,003H,0FFH,034H,000H,000H,000H	; EDFB
+
+T2TAB:
+	DB	0D3H,001H,001H,034H,002H,000H,000H,000H	; EDD3
+	DB	0D3H,001H,001H,034H,002H,001H,000H,000H	; EDD3
+	DB	0D3H,001H,001H,034H,002H,034H,012H,000H	; EDD3
+	DB	0D3H,001H,001H,034H,002H,0FFH,0FFH,000H	; EDD3
+	DB	0D3H,001H,001H,034H,002H,0A5H,0A5H,000H	; EDD3
+	DB	0DBH,001H,001H,021H,004H,000H,000H,000H	; EDDB
+	DB	0DBH,001H,001H,021H,004H,001H,000H,000H	; EDDB
+	DB	0DBH,001H,001H,021H,004H,034H,012H,000H	; EDDB
+	DB	0DBH,001H,001H,021H,004H,0FFH,0FFH,000H	; EDDB
+	DB	0DBH,001H,001H,021H,004H,0A5H,0A5H,000H	; EDDB
+	DB	0CBH,000H,000H,011H,002H,000H,000H,000H	; EDCB
+	DB	0CBH,000H,000H,011H,002H,001H,000H,000H	; EDCB
+	DB	0CBH,000H,000H,011H,002H,034H,012H,000H	; EDCB
+	DB	0CBH,000H,000H,011H,002H,0FFH,0FFH,000H	; EDCB
+	DB	0CBH,000H,000H,011H,002H,0A5H,0A5H,000H	; EDCB
+	DB	0C3H,040H,000H,023H,001H,000H,000H,000H	; EDC3
+	DB	0C3H,040H,000H,023H,001H,001H,000H,000H	; EDC3
+	DB	0C3H,040H,000H,023H,001H,034H,012H,000H	; EDC3
+	DB	0C3H,040H,000H,023H,001H,0FFH,0FFH,000H	; EDC3
+	DB	0C3H,040H,000H,023H,001H,0A5H,0A5H,000H	; EDC3
+	DB	0FBH,005H,003H,011H,002H,000H,0F1H,000H	; EDFB
+	DB	0FBH,005H,003H,011H,002H,000H,0F4H,000H	; EDFB
+	DB	0FBH,005H,003H,011H,002H,000H,0FFH,000H	; EDFB
+	DB	0FBH,005H,003H,011H,002H,000H,0F8H,000H	; EDFB
+	DB	0F3H,045H,003H,003H,000H,000H,0F1H,000H	; EDF3
+	DB	0F3H,045H,003H,003H,000H,000H,0F4H,000H	; EDF3
+	DB	0F3H,045H,003H,003H,000H,000H,0FFH,000H	; EDF3
+	DB	0F3H,045H,003H,003H,000H,000H,0F8H,000H	; EDF3
+
+;---------------------------------------------------------------
+TP:
+	DW	0
+CTX:
+	DB	0
+SECT:
+	DB	0
+KIND:
+	DB	0
+RRF:
+	DB	0
+RRW:
+	DB	0
+EXPB:
+	DB	0
+DHL:
+	DW	0
+DPTN:
+	DW	0
+SRES:
+	DW	0,0
+SCAPSP:
+	DW	0
+SAVSP:
+	DW	0
+OPA:
+	DW	0
+OPB:
+	DW	0
+MC16:
+	DW	0,0
+MT16:
+	DW	0
+EXP32:
+	DW	0,0
+STK:
+	DS	256
+
+	END

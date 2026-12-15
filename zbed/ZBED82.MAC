@@ -1,0 +1,562 @@
+;===============================================================
+; ZBED82 - R800 ED 82 characterisation probe (standalone .COM)
+;
+; Background: in the ZBTUND N group (2026-12-02) every
+; undefined ED opcode was a pure 2-byte NOP on R800
+; except ED 82, which changed AF/BC/HL and the shadow
+; registers from one sample:
+;   in : AF=0FFC0 BC=11A5 DE=225A HL=1234
+;   out: AF=C691  BC=0680 DE=225A HL=BEBE
+;   shadows AF'/HL' 0082/4025 -> 1102 (both)
+; This probe characterises ED 82 and its siblings
+; ED 8A / ED 92 / ED 9A (Grauw / HRA! read the family
+; as 3-byte instructions):
+;   - instruction length (3C ladder: ED xx followed by
+;     four INC A bytes; the A increment count gives
+;     the length directly)
+;   - third-byte dependence (00 / FF / 3C / the C9 the
+;     harness appends, as in the original sample)
+;   - input dependence (one register varied at a time)
+;   - memory dependence (HL/DE/BC/IX/IY pointed into a
+;     256-byte scratch with three different fills;
+;     outputs compared across fills, scratch dumped
+;     after the run to detect writes)
+;   - shadow registers loaded explicitly per case and
+;     read back (the ZBTUND table did not reload
+;     shadows per case, so persistence is re-tested
+;     here under controlled initials)
+;
+; Method: ZBENCH-style case runner. Each case loads
+; the full register set (main + shadow) from its
+; record, executes the case code in a buffer filled
+; with RET (C9) after the code bytes, captures the
+; full set back and prints it. SP at capture is the
+; harness SP (constant), so an unbalanced SP change
+; would break the return itself.
+;
+; Run in R800 mode AND in Z80 mode (two logs).
+; Output: header "ZBED82", per case two lines
+;   E1 AF=.... BC=.... DE=.... HL=.... IX=.... IY=.... SP=....
+;      AF'=.... BC'=.... DE'=.... HL'=....
+; pointer cases add four "   M xxxx: ..." dump lines
+; (scratch offsets 00/10/20/30, 16 bytes each).
+; Last line "END". MSX-DOS, turboR.
+;===============================================================
+BDOS	EQU	0005H
+
+	.Z80
+	ASEG
+	ORG	0100H
+START:
+	LD	HL,(0006H)
+	LD	SP,HL
+	LD	HL,0
+	PUSH	HL
+	LD	DE,MSGHDR
+	CALL	PRSTR
+	LD	HL,CASET
+	LD	(TP),HL
+	LD	B,20
+CASELP:
+	PUSH	BC
+	CALL	RUNCASE
+	POP	BC
+	DJNZ	CASELP
+	LD	DE,MSGEND
+	CALL	PRSTR
+	JP	0000H
+
+;---------------------------------------------------------------
+; RUNCASE: run the case at (TP), print its lines.
+; Record (33 bytes): ID(2), AF BC DE HL IX IY (words),
+; AF' BC' DE' HL' (words), FILL(1), DUMP(1), CLEN(1),
+; CODE(8). FILL: 0=none 1=zeros 2=A5 3=counting.
+RUNCASE:
+	LD	HL,(TP)
+	LD	DE,CASEID
+	LD	BC,2
+	LDIR
+	LD	DE,IMG_AF
+	LD	BC,20
+	LDIR
+	LD	A,(HL)
+	LD	(CFILL),A
+	INC	HL
+	LD	A,(HL)
+	LD	(CDUMP),A
+	INC	HL
+	LD	A,(HL)
+	LD	(CCLEN),A
+	INC	HL
+	PUSH	HL
+	LD	DE,XBUF
+	LD	B,64
+	LD	A,0C9H
+FILLXB:
+	LD	(DE),A
+	INC	DE
+	DJNZ	FILLXB
+	POP	HL
+	LD	DE,XBUF
+	LD	A,(CCLEN)
+	OR	A
+	JR	Z,XDONE
+	LD	B,A
+COPXB:
+	LD	A,(HL)
+	LD	(DE),A
+	INC	HL
+	INC	DE
+	DJNZ	COPXB
+XDONE:
+	LD	HL,(TP)
+	LD	DE,33
+	ADD	HL,DE
+	LD	(TP),HL
+; scratch fill
+	LD	A,(CFILL)
+	OR	A
+	JR	Z,EXEC
+	LD	HL,SCRATCH
+	LD	B,0
+	LD	A,(CFILL)
+	CP	1
+	JR	Z,FL1
+	CP	2
+	JR	Z,FL2
+; counting fill
+	XOR	A
+FL3:
+	LD	(HL),A
+	INC	HL
+	INC	A
+	DJNZ	FL3
+	JR	EXEC
+FL1:
+	XOR	A
+FL1L:
+	LD	(HL),A
+	INC	HL
+	DJNZ	FL1L
+	JR	EXEC
+FL2:
+	LD	A,0A5H
+FL2L:
+	LD	(HL),A
+	INC	HL
+	DJNZ	FL2L
+;---------------------------------------------------------------
+EXEC:
+	DI
+; AF' first: EXX does not swap AF, so use EX AF,AF'
+; with a stack pass through main HL (not yet loaded).
+	LD	HL,(IMG_AF2)
+	PUSH	HL
+	EX	AF,AF'
+	POP	AF
+	EX	AF,AF'
+; BC'/DE'/HL' via EXX
+	EXX
+	LD	BC,(IMG_BC2)
+	LD	DE,(IMG_DE2)
+	LD	HL,(IMG_HL2)
+	EXX
+; IX/IY direct
+	LD	IX,(IMG_IX)
+	LD	IY,(IMG_IY)
+; main BC/DE, AF via stack, HL last
+	LD	BC,(IMG_BC)
+	LD	DE,(IMG_DE)
+	LD	HL,(IMG_AF)
+	PUSH	HL
+	LD	HL,(IMG_HL)
+	POP	AF
+	CALL	XBUF
+; capture: SP first, then push everything
+	LD	(IMG_SP),SP
+	PUSH	AF
+	PUSH	BC
+	PUSH	DE
+	PUSH	HL
+	PUSH	IX
+	PUSH	IY
+	EX	AF,AF'
+	PUSH	AF
+	EX	AF,AF'
+	EXX
+	PUSH	BC
+	PUSH	DE
+	PUSH	HL
+	EXX
+	POP	HL
+	LD	(IMG_HL2),HL
+	POP	DE
+	LD	(IMG_DE2),DE
+	POP	BC
+	LD	(IMG_BC2),BC
+	POP	AF
+	PUSH	AF
+	POP	HL
+	LD	(IMG_AF2),HL
+	POP	IY
+	LD	(IMG_IY),IY
+	POP	IX
+	LD	(IMG_IX),IX
+	POP	HL
+	LD	(IMG_HL),HL
+	POP	DE
+	LD	(IMG_DE),DE
+	POP	BC
+	LD	(IMG_BC),BC
+	POP	AF
+	PUSH	AF
+	POP	HL
+	LD	(IMG_AF),HL
+	EI
+;---------------------------------------------------------------
+; print the case
+	LD	A,(CASEID)
+	CALL	PCH
+	LD	A,(CASEID+1)
+	CALL	PCH
+	LD	DE,MS_AF
+	CALL	PRSTR
+	LD	HL,(IMG_AF)
+	CALL	PRH4
+	LD	DE,MS_BC
+	CALL	PRSTR
+	LD	HL,(IMG_BC)
+	CALL	PRH4
+	LD	DE,MS_DE
+	CALL	PRSTR
+	LD	HL,(IMG_DE)
+	CALL	PRH4
+	LD	DE,MS_HL
+	CALL	PRSTR
+	LD	HL,(IMG_HL)
+	CALL	PRH4
+	LD	DE,MS_IX
+	CALL	PRSTR
+	LD	HL,(IMG_IX)
+	CALL	PRH4
+	LD	DE,MS_IY
+	CALL	PRSTR
+	LD	HL,(IMG_IY)
+	CALL	PRH4
+	LD	DE,MS_SP
+	CALL	PRSTR
+	LD	HL,(IMG_SP)
+	CALL	PRH4
+	CALL	PRNL
+	LD	DE,MS_IND
+	CALL	PRSTR
+	LD	DE,MS_AF2
+	CALL	PRSTR
+	LD	HL,(IMG_AF2)
+	CALL	PRH4
+	LD	DE,MS_BC
+	CALL	PRSTR
+	LD	HL,(IMG_BC2)
+	CALL	PRH4
+	LD	DE,MS_DE
+	CALL	PRSTR
+	LD	HL,(IMG_DE2)
+	CALL	PRH4
+	LD	DE,MS_HL
+	CALL	PRSTR
+	LD	HL,(IMG_HL2)
+	CALL	PRH4
+	CALL	PRNL
+	LD	A,(CDUMP)
+	OR	A
+	RET	Z
+; scratch dump: offsets 00/10/20/30, 16 bytes each
+	LD	HL,SCRATCH
+	LD	(DPTR),HL
+	LD	B,4
+DROW:
+	PUSH	BC
+	LD	DE,MS_IND
+	CALL	PRSTR
+	LD	DE,MS_M
+	CALL	PRSTR
+	LD	HL,(DPTR)
+	LD	DE,SCRATCH
+	OR	A
+	SBC	HL,DE
+	CALL	PRH4
+	LD	A,':'
+	CALL	PCH
+	LD	HL,(DPTR)
+	LD	B,16
+DBYT:
+	LD	A,' '
+	CALL	PCH
+	LD	A,(HL)
+	INC	HL
+	CALL	PRH2
+	DJNZ	DBYT
+	LD	(DPTR),HL
+	CALL	PRNL
+	POP	BC
+	DJNZ	DROW
+	RET
+
+PRNL:
+	LD	DE,MSGNL
+	JP	PRSTR
+
+;---------------------------------------------------------------
+; Print helpers (BDOS-safe: preserve HL etc., as ZBTMSP).
+PRSTR:
+	LD	C,9
+	JP	BDOS
+PCH:
+	LD	E,A
+	LD	C,2
+	PUSH	AF
+	PUSH	BC
+	PUSH	DE
+	PUSH	HL
+	CALL	BDOS
+	POP	HL
+	POP	DE
+	POP	BC
+	POP	AF
+	RET
+PRH4:
+	PUSH	HL
+	LD	A,H
+	CALL	PRH2
+	POP	HL
+	LD	A,L
+	JR	PRH2
+PRH2:
+	PUSH	AF
+	RRCA
+	RRCA
+	RRCA
+	RRCA
+	CALL	PRNIB
+	POP	AF
+PRNIB:
+	PUSH	AF
+	PUSH	BC
+	PUSH	DE
+	PUSH	HL
+	AND	0FH
+	CP	10
+	JR	C,PRN1
+	ADD	A,7
+PRN1:
+	ADD	A,'0'
+	LD	E,A
+	LD	C,2
+	CALL	BDOS
+	POP	HL
+	POP	DE
+	POP	BC
+	POP	AF
+	RET
+
+;---------------------------------------------------------------
+MSGHDR:
+	DB	'ZBED82',13,10,'$'
+MSGEND:
+	DB	'END',13,10,'$'
+MSGNL:
+	DB	13,10,'$'
+MS_AF:
+	DB	' AF=','$'
+MS_AF2:
+	DB	'AF''=','$'
+MS_BC:
+	DB	' BC=','$'
+MS_DE:
+	DB	' DE=','$'
+MS_HL:
+	DB	' HL=','$'
+MS_IX:
+	DB	' IX=','$'
+MS_IY:
+	DB	' IY=','$'
+MS_SP:
+	DB	' SP=','$'
+MS_IND:
+	DB	'   $'
+MS_M:
+	DB	'M ','$'
+
+;---------------------------------------------------------------
+; Case records. Baseline initials:
+;   AF=0FFC0 BC=11A5 DE=225A HL=1234 IX=1357 IY=2468
+;   AF'=0082 BC'=3344 DE'=5566 HL'=4025
+CASET:
+; C0 control: two NOPs
+	DB	'C','0'
+	DW	0FFC0H,011A5H,0225AH,01234H,01357H,02468H
+	DW	00082H,03344H,05566H,04025H
+	DB	0,0,2
+	DB	00H,00H,0,0,0,0,0,0
+; E1: ED 82 alone (third byte = C9, as in ZBTUND N5)
+	DB	'E','1'
+	DW	0FFC0H,011A5H,0225AH,01234H,01357H,02468H
+	DW	00082H,03344H,05566H,04025H
+	DB	0,0,2
+	DB	0EDH,082H,0,0,0,0,0,0
+; E2: ED 82 00
+	DB	'E','2'
+	DW	0FFC0H,011A5H,0225AH,01234H,01357H,02468H
+	DW	00082H,03344H,05566H,04025H
+	DB	0,0,3
+	DB	0EDH,082H,000H,0,0,0,0,0
+; E3: ED 82 FF
+	DB	'E','3'
+	DW	0FFC0H,011A5H,0225AH,01234H,01357H,02468H
+	DW	00082H,03344H,05566H,04025H
+	DB	0,0,3
+	DB	0EDH,082H,0FFH,0,0,0,0,0
+; E4: ED 82 3C
+	DB	'E','4'
+	DW	0FFC0H,011A5H,0225AH,01234H,01357H,02468H
+	DW	00082H,03344H,05566H,04025H
+	DB	0,0,3
+	DB	0EDH,082H,03CH,0,0,0,0,0
+; E5: ladder ED 82 3C 3C 3C 3C, A=10h F=00
+	DB	'E','5'
+	DW	01000H,011A5H,0225AH,01234H,01357H,02468H
+	DW	00082H,03344H,05566H,04025H
+	DB	0,0,6
+	DB	0EDH,082H,03CH,03CH,03CH,03CH,0,0
+; E6: HL=0000
+	DB	'E','6'
+	DW	0FFC0H,011A5H,0225AH,00000H,01357H,02468H
+	DW	00082H,03344H,05566H,04025H
+	DB	0,0,3
+	DB	0EDH,082H,000H,0,0,0,0,0
+; E7: HL=FFFF
+	DB	'E','7'
+	DW	0FFC0H,011A5H,0225AH,0FFFFH,01357H,02468H
+	DW	00082H,03344H,05566H,04025H
+	DB	0,0,3
+	DB	0EDH,082H,000H,0,0,0,0,0
+; E8: BC=0000
+	DB	'E','8'
+	DW	0FFC0H,00000H,0225AH,01234H,01357H,02468H
+	DW	00082H,03344H,05566H,04025H
+	DB	0,0,3
+	DB	0EDH,082H,000H,0,0,0,0,0
+; E9: AF=00000
+	DB	'E','9'
+	DW	00000H,011A5H,0225AH,01234H,01357H,02468H
+	DW	00082H,03344H,05566H,04025H
+	DB	0,0,3
+	DB	0EDH,082H,000H,0,0,0,0,0
+; EA: DE=0000
+	DB	'E','A'
+	DW	0FFC0H,011A5H,00000H,01234H,01357H,02468H
+	DW	00082H,03344H,05566H,04025H
+	DB	0,0,3
+	DB	0EDH,082H,000H,0,0,0,0,0
+; EB: pointers into scratch, counting fill, dump
+	DB	'E','B'
+	DW	0FFC0H
+	DW	SCRATCH+48,SCRATCH+32,SCRATCH+16
+	DW	SCRATCH+64,SCRATCH+80
+	DW	00082H,03344H,05566H,04025H
+	DB	3,1,3
+	DB	0EDH,082H,000H,0,0,0,0,0
+; EC: pointers, zero fill, dump
+	DB	'E','C'
+	DW	0FFC0H
+	DW	SCRATCH+48,SCRATCH+32,SCRATCH+16
+	DW	SCRATCH+64,SCRATCH+80
+	DW	00082H,03344H,05566H,04025H
+	DB	1,1,3
+	DB	0EDH,082H,000H,0,0,0,0,0
+; ED: pointers, A5 fill, dump
+	DB	'E','D'
+	DW	0FFC0H
+	DW	SCRATCH+48,SCRATCH+32,SCRATCH+16
+	DW	SCRATCH+64,SCRATCH+80
+	DW	00082H,03344H,05566H,04025H
+	DB	2,1,3
+	DB	0EDH,082H,000H,0,0,0,0,0
+; S1: ED 8A 00 baseline
+	DB	'S','1'
+	DW	0FFC0H,011A5H,0225AH,01234H,01357H,02468H
+	DW	00082H,03344H,05566H,04025H
+	DB	0,0,3
+	DB	0EDH,08AH,000H,0,0,0,0,0
+; S2: ED 92 00 baseline
+	DB	'S','2'
+	DW	0FFC0H,011A5H,0225AH,01234H,01357H,02468H
+	DW	00082H,03344H,05566H,04025H
+	DB	0,0,3
+	DB	0EDH,092H,000H,0,0,0,0,0
+; S3: ED 9A 00 baseline
+	DB	'S','3'
+	DW	0FFC0H,011A5H,0225AH,01234H,01357H,02468H
+	DW	00082H,03344H,05566H,04025H
+	DB	0,0,3
+	DB	0EDH,09AH,000H,0,0,0,0,0
+; S4: ED 8A ladder, A=10h
+	DB	'S','4'
+	DW	01000H,011A5H,0225AH,01234H,01357H,02468H
+	DW	00082H,03344H,05566H,04025H
+	DB	0,0,6
+	DB	0EDH,08AH,03CH,03CH,03CH,03CH,0,0
+; S5: ED 92 ladder, A=10h
+	DB	'S','5'
+	DW	01000H,011A5H,0225AH,01234H,01357H,02468H
+	DW	00082H,03344H,05566H,04025H
+	DB	0,0,6
+	DB	0EDH,092H,03CH,03CH,03CH,03CH,0,0
+; S6: ED 9A ladder, A=10h
+	DB	'S','6'
+	DW	01000H,011A5H,0225AH,01234H,01357H,02468H
+	DW	00082H,03344H,05566H,04025H
+	DB	0,0,6
+	DB	0EDH,09AH,03CH,03CH,03CH,03CH,0,0
+
+;---------------------------------------------------------------
+TP:
+	DW	0
+CASEID:
+	DS	2
+IMG_AF:
+	DS	2
+IMG_BC:
+	DS	2
+IMG_DE:
+	DS	2
+IMG_HL:
+	DS	2
+IMG_IX:
+	DS	2
+IMG_IY:
+	DS	2
+IMG_AF2:
+	DS	2
+IMG_BC2:
+	DS	2
+IMG_DE2:
+	DS	2
+IMG_HL2:
+	DS	2
+IMG_SP:
+	DS	2
+CFILL:
+	DS	1
+CDUMP:
+	DS	1
+CCLEN:
+	DS	1
+DPTR:
+	DS	2
+XBUF:
+	DS	64
+SCRATCH:
+	DS	256
+
+	END

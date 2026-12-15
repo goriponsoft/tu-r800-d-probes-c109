@@ -1,0 +1,187 @@
+; ZBTXR.MAC - test table: R800 DD CB register-copy probe
+;
+; STATUS (2026-11-29): prepared for the FS-A1ST R800-mode
+; capture requested from the MSXPLAYer side. No golden
+; exists for these cases; the capture IS the arbiter.
+; Encodings, result registers, memory digest and flags
+; were verified against the Z80 model on uCsim
+; (hidden_files/build/checkXR.py) - uCsim implements the
+; documented Z80 DD CB semantics (memory op + register
+; copy), so it verifies the mechanics only; what the
+; R800 does with these encodings is exactly the question.
+; Three uCsim 0.9.9 deviations are recorded in checkXR.py
+; and do not touch the probe's validity: its DD CB shift
+; path sets PV=1 for odd-parity results, its SET/RES copy
+; for the L field lands in H, and it mis-decodes the
+; DD CB BIT register-copy encodings outright (stops with
+; 'Invalid instruction'), so the nine BIT copy cases are
+; verified by construction (same opcode formula as the
+; running 46h/7Eh forms in ZBTXCB, field bits changed).
+;
+; Background: MSXPLAYer's R800 CodesXCB.h implements only
+; the 32 register-field=110 encodings; the 224 copy forms
+; do nothing there. Grauw's R800 analysis says the real
+; chip drops only the register copy and still performs
+; the (IX+d) operation. The 2026-11-19 GOLDR capture of
+; ZBTXCB points the other way (copy forms fully inert,
+; 110 forms executing), but its targets were preset to
+; 00h, it has no BIT copy forms, and it has no SLL 110
+; control. This table closes those three gaps:
+;
+; - Group S (k1-k4): shift copy forms, target preset 5Ah.
+;   Separates all three hypotheses at once: full Z80 copy
+;   (memory + register + flags), memory-only (memory +
+;   flags, register keeps 5Ah), fully inert (nothing).
+; - Group R (k5-k7): RES 7 / SET 0 copy forms, F preset
+;   FFh (RES/SET must not move flags on any model).
+; - Group B (k8-kG): BIT 0,(IX+0),r for all seven fields
+;   and BIT 7 for B/A, F preset FFh. The MSXPLAYer R800
+;   side sets BIT flags only for encoding 46h; whether
+;   the real R800 computes flags for the copy fields is
+;   open (cpu_test stopped at test 3035 before its R800
+;   DDCB tests).
+; - Group M (kH-kL): 110-form controls RLC / SLA / SLL /
+;   RES 7 / SET 0. kJ (SLL (IX+0), byte 80h) separates
+;   SLL (result 01h) from SLA-substitution (result 00h).
+;
+; All cases: DD CB 00 xx, opt=5, seed 0, so the operand
+; byte at (IX+0) is 80h; IX is the scratch offset 0080h,
+; HL the offset 0000h (a bystander, except k5/k6/kC/kD
+; where H/L are the copy targets - their other byte is
+; the SCRB byte, which the capture header prints).
+
+	.Z80
+	PUBLIC	ZBTXR
+
+	CSEG
+ZBTXR:
+; k1: RLC (IX+0),B - byte 80H, B=5AH preset: Z80 full copy -> mem=01H B=01H F=01H; mem-only -> register keeps 5AH; inert -> mem stays 80H
+	DB	'k','1'
+	DB	3,5
+	DW	0000H,5AA5H,225AH,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,00H,00H,00H,00H,00H
+; k2: SLA (IX+0),C - byte 80H, C=5AH preset: Z80 full copy -> mem=00H C=00H F=45H; mem-only -> register keeps 5AH; inert -> mem stays 80H
+	DB	'k','2'
+	DB	3,5
+	DW	0000H,0A55AH,225AH,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,21H,00H,00H,00H,00H
+; k3: SLL (IX+0),D - byte 80H, D=5AH preset: Z80 full copy -> mem=01H D=01H F=01H; mem-only -> register keeps 5AH; inert -> mem stays 80H
+	DB	'k','3'
+	DB	3,5
+	DW	0000H,11A5H,5AA5H,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,32H,00H,00H,00H,00H
+; k4: SRL (IX+0),E - byte 80H, E=5AH preset: Z80 full copy -> mem=40H E=40H F=00H; mem-only -> register keeps 5AH; inert -> mem stays 80H
+	DB	'k','4'
+	DB	3,5
+	DW	0000H,11A5H,0A55AH,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,3BH,00H,00H,00H,00H
+; k5: RES 7,(IX+0),H - byte 80H: Z80 copy -> mem=00H H=00H; F=FFH preset must survive (RES moves no flags)
+	DB	'k','5'
+	DB	3,5
+	DW	00FFH,11A5H,225AH,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,0BCH,00H,00H,00H,00H
+; k6: SET 0,(IX+0),L - byte 80H: Z80 copy -> mem=81H L=81H; F=FFH preset must survive
+	DB	'k','6'
+	DB	3,5
+	DW	00FFH,11A5H,225AH,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,0C5H,00H,00H,00H,00H
+; k7: SET 0,(IX+0),A - byte 80H, A=5AH preset: Z80 copy -> mem=81H A=81H; F=FFH preset must survive
+	DB	'k','7'
+	DB	3,5
+	DW	5AFFH,11A5H,225AH,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,0C7H,00H,00H,00H,00H
+; k8: BIT 0,(IX+0),B - byte 80H, F=FFH preset: if flags are computed, core F (S,Z,H,PV,N,C) = 55H; if inert, F stays FFH and nothing moves
+	DB	'k','8'
+	DB	3,5
+	DW	3CFFH,5AA5H,225AH,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,40H,00H,00H,00H,00H
+; k9: BIT 0,(IX+0),C - byte 80H, F=FFH preset: if flags are computed, core F (S,Z,H,PV,N,C) = 55H; if inert, F stays FFH and nothing moves
+	DB	'k','9'
+	DB	3,5
+	DW	3CFFH,0A55AH,225AH,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,41H,00H,00H,00H,00H
+; kA: BIT 0,(IX+0),D - byte 80H, F=FFH preset: if flags are computed, core F (S,Z,H,PV,N,C) = 55H; if inert, F stays FFH and nothing moves
+	DB	'k','A'
+	DB	3,5
+	DW	3CFFH,11A5H,5AA5H,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,42H,00H,00H,00H,00H
+; kB: BIT 0,(IX+0),E - byte 80H, F=FFH preset: if flags are computed, core F (S,Z,H,PV,N,C) = 55H; if inert, F stays FFH and nothing moves
+	DB	'k','B'
+	DB	3,5
+	DW	3CFFH,11A5H,0A55AH,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,43H,00H,00H,00H,00H
+; kC: BIT 0,(IX+0),H - byte 80H, F=FFH preset: if flags are computed, core F (S,Z,H,PV,N,C) = 55H; if inert, F stays FFH and nothing moves
+	DB	'k','C'
+	DB	3,5
+	DW	3CFFH,11A5H,225AH,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,44H,00H,00H,00H,00H
+; kD: BIT 0,(IX+0),L - byte 80H, F=FFH preset: if flags are computed, core F (S,Z,H,PV,N,C) = 55H; if inert, F stays FFH and nothing moves
+	DB	'k','D'
+	DB	3,5
+	DW	3CFFH,11A5H,225AH,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,45H,00H,00H,00H,00H
+; kE: BIT 0,(IX+0),A - byte 80H, F=FFH preset: if flags are computed, core F (S,Z,H,PV,N,C) = 55H; if inert, F stays FFH and nothing moves
+	DB	'k','E'
+	DB	3,5
+	DW	5AFFH,11A5H,225AH,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,47H,00H,00H,00H,00H
+; kF: BIT 7,(IX+0),B - byte 80H, F=FFH preset: if flags are computed, core F (S,Z,H,PV,N,C) = 91H; if inert, F stays FFH and nothing moves
+	DB	'k','F'
+	DB	3,5
+	DW	3CFFH,5AA5H,225AH,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,78H,00H,00H,00H,00H
+; kG: BIT 7,(IX+0),A - byte 80H, F=FFH preset: if flags are computed, core F (S,Z,H,PV,N,C) = 91H; if inert, F stays FFH and nothing moves
+	DB	'k','G'
+	DB	3,5
+	DW	5AFFH,11A5H,225AH,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,7FH,00H,00H,00H,00H
+; kH: RLC (IX+0) - 110-form control, byte 80H -> mem=01H F=01H
+	DB	'k','H'
+	DB	3,5
+	DW	0000H,11A5H,225AH,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,06H,00H,00H,00H,00H
+; kI: SLA (IX+0) - 110-form control, byte 80H -> mem=00H F=45H
+	DB	'k','I'
+	DB	3,5
+	DW	0000H,11A5H,225AH,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,26H,00H,00H,00H,00H
+; kJ: SLL (IX+0) - 110-form control, byte 80H -> mem=01H F=01H (SLA-substitution would give mem=00H F=45H)
+	DB	'k','J'
+	DB	3,5
+	DW	0000H,11A5H,225AH,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,36H,00H,00H,00H,00H
+; kK: RES 7 (IX+0) - 110-form control, byte 80H -> mem=00H F=FFH
+	DB	'k','K'
+	DB	3,5
+	DW	00FFH,11A5H,225AH,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,0BEH,00H,00H,00H,00H
+; kL: SET 0 (IX+0) - 110-form control, byte 80H -> mem=81H F=FFH
+	DB	'k','L'
+	DB	3,5
+	DW	00FFH,11A5H,225AH,0000H,0080H,0000H
+	DW	0,0,0,0
+	DB	0,4,0DDH,0CBH,00H,0C6H,00H,00H,00H,00H
+; end of table
+	DW	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+
+	END

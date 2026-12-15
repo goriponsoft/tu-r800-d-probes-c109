@@ -1,0 +1,322 @@
+;===============================================================
+; ZBTMSP - R800 MULUW broken form ED FB (MULUW HL,SP):
+; which SP load path makes the byte0 coefficient 5?
+;
+; Background (ZBTMUL3, 2026-12-01): the broken SP form's
+; byte0 = (low byte of HL) * k, with k = 2 when SP is the
+; harness's natural SP, but k = 5 in section T2, where SP
+; was set explicitly with LD SP,(DPTN) (ED 7B, the (nn)
+; load form) for the duration of the slot call.
+;
+; Open question: is k = 5 the trace of "SP was loaded
+; explicitly at all", or of the memory -> SP load path
+; itself (ED 7B routes the value through WZ on a Z80)?
+;
+; This probe varies ONLY the SP load path. Both set arms
+; use the same order - SP is set first, then HL is
+; reloaded from (DHL) - so the path is the only variable:
+;   arm C (control): LD SP,(DPTN)          (ED 7B)
+;   arm V (variant): LD HL,(DPTN) (2A) ; LD SP,HL (F9)
+;                    then LD HL,(DHL)      (2A)
+; HL must be reloaded because in arm V the SP value
+; passes through HL, and HL is the multiply's other tap.
+; Arm N is the natural-SP reference (no SP load at all),
+; mirroring ZBTMUL3 T1 (A = 2); arms C / V mirror T2's
+; EXSPS register state (BC = DE = 0, A = 5).
+;
+; Reading: if arm V also gives k = 5, the explicit load
+; itself is the trace. If arm V gives a different k
+; (e.g. 2, like the natural SP), the ED 7B memory load
+; path through WZ is what made 5.
+;
+; SP values {D000, C000, 8000, 6000}: the same spread
+; as T2's set, kept inside the TPA (T2's E000 sat in
+; the disk work area and was the ZBTMUL3 hang cause;
+; see the memory-map note in MEMORY). While SP is set,
+; the only stack use is the slot CALL / RET pair, under
+; DI, exactly as in ZBTMUL3's EXSPS. HL values are
+; T2's 0211H and T1's 0345H.
+;
+; Output: header "ZBTMSP", one line per case:
+;   C SP=DFFE HL=0211 R=00B40C55 B0=55 K=05
+; SP is captured inside the slot (ED 73), so it is the
+; value the instruction sees (set value minus 2 for the
+; CALL's return push). K is B0 divided by the low byte
+; of HL when the division is exact, else "--".
+; Last line is "END". MSX-DOS, turboR R800 mode.
+;===============================================================
+BDOS	EQU	0005H
+
+	.Z80
+	ORG	0100H
+START:
+	LD	SP,STK+256
+	LD	DE,MSGHDR
+	CALL	PRSTR
+	LD	HL,CASET
+	LD	(TP),HL
+	LD	B,18
+CASELP:
+	PUSH	BC
+	CALL	RUNCASE
+	POP	BC
+	DJNZ	CASELP
+	LD	DE,MSGEND
+	CALL	PRSTR
+	LD	C,0
+	JP	BDOS
+
+;---------------------------------------------------------------
+; RUNCASE: run the case at (TP), print its line, TP += 5.
+; Case entry: DB arm ; DW DHL ; DW DPTN
+RUNCASE:
+	LD	HL,(TP)
+	LD	A,(HL)
+	LD	(ARM),A
+	INC	HL
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	LD	(DHL),DE
+	INC	HL
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	LD	(DPTN),DE
+	INC	HL
+	LD	(TP),HL
+	LD	A,(ARM)
+	CP	'N'
+	JR	Z,RUNN
+	CP	'C'
+	JR	Z,RUNC
+	JR	RUNV
+RUNN:
+	LD	A,2
+	LD	BC,0
+	LD	DE,0
+	LD	HL,(DHL)
+	CALL	SLOTS
+	JR	CAP
+RUNC:
+	LD	A,5
+	LD	BC,0
+	LD	DE,0
+	DI
+	LD	(SAVSP),SP
+	LD	SP,(DPTN)
+	LD	HL,(DHL)
+	CALL	SLOTS
+	LD	(SRES),HL
+	LD	(SRES+2),DE
+	LD	SP,(SAVSP)
+	EI
+	JR	PRINT
+RUNV:
+	LD	A,5
+	LD	BC,0
+	LD	DE,0
+	DI
+	LD	(SAVSP),SP
+	LD	HL,(DPTN)
+	LD	SP,HL
+	LD	HL,(DHL)
+	CALL	SLOTS
+	LD	(SRES),HL
+	LD	(SRES+2),DE
+	LD	SP,(SAVSP)
+	EI
+	JR	PRINT
+CAP:
+	LD	(SRES),HL
+	LD	(SRES+2),DE
+PRINT:
+	LD	A,(ARM)
+	CALL	PCH
+	LD	DE,MS_SP
+	CALL	PRSTR
+	LD	HL,(SCAPSP)
+	CALL	PRH4
+	LD	DE,MS_HL
+	CALL	PRSTR
+	LD	HL,(DHL)
+	CALL	PRH4
+	LD	DE,MS_R
+	CALL	PRSTR
+	LD	HL,(SRES+2)
+	CALL	PRH4
+	LD	HL,(SRES)
+	CALL	PRH4
+	LD	DE,MS_B0
+	CALL	PRSTR
+	LD	A,(SRES)
+	CALL	PRH2
+	CALL	PRK
+	LD	DE,MSGNL
+	JP	PRSTR
+
+; PRK: print " K=xx" (hex) when B0 is an exact multiple
+; of the low byte of DHL, else " K=--". No BDOS inside
+; the divide loop.
+PRK:
+	LD	DE,MS_K
+	CALL	PRSTR
+	LD	A,(DHL)
+	OR	A
+	JR	Z,PRKNG
+	LD	B,A
+	LD	A,(SRES)
+	LD	C,0
+PRKLP:
+	CP	B
+	JR	C,PRKEND
+	SUB	B
+	INC	C
+	JR	PRKLP
+PRKEND:
+	OR	A
+	JR	NZ,PRKNG
+	LD	A,C
+	JP	PRH2
+PRKNG:
+	LD	DE,MS_KNG
+	JP	PRSTR
+
+; SLOTS: capture SP, run ED FB, return. The CALL here
+; is the only stack use while a foreign SP is loaded.
+SLOTS:
+	LD	(SCAPSP),SP
+	DB	0EDH,0FBH
+	RET
+
+;---------------------------------------------------------------
+; Print helpers. PCH / PRH2 / PRH4 preserve AF, BC, DE
+; and HL around BDOS (real MSX-DOS console output
+; clobbers HL).
+PRSTR:
+	LD	C,9
+	JP	BDOS
+PCH:
+	LD	E,A
+	LD	C,2
+	PUSH	AF
+	PUSH	BC
+	PUSH	DE
+	PUSH	HL
+	CALL	BDOS
+	POP	HL
+	POP	DE
+	POP	BC
+	POP	AF
+	RET
+PRH4:
+	PUSH	HL
+	LD	A,H
+	CALL	PRH2
+	POP	HL
+	LD	A,L
+	JR	PRH2
+PRH2:
+	PUSH	AF
+	RRCA
+	RRCA
+	RRCA
+	RRCA
+	CALL	PRNIB
+	POP	AF
+PRNIB:
+	PUSH	AF
+	PUSH	BC
+	PUSH	DE
+	PUSH	HL
+	AND	0FH
+	CP	10
+	JR	C,PRN1
+	ADD	A,7
+PRN1:
+	ADD	A,'0'
+	LD	E,A
+	LD	C,2
+	CALL	BDOS
+	POP	HL
+	POP	DE
+	POP	BC
+	POP	AF
+	RET
+
+;---------------------------------------------------------------
+MSGHDR:
+	DB	'ZBTMSP',13,10,'$'
+MSGEND:
+	DB	'END',13,10,'$'
+MSGNL:
+	DB	13,10,'$'
+MS_SP:
+	DB	' SP=','$'
+MS_HL:
+	DB	' HL=','$'
+MS_R:
+	DB	' R=','$'
+MS_B0:
+	DB	' B0=','$'
+MS_K:
+	DB	' K=','$'
+MS_KNG:
+	DB	'--','$'
+
+CASET:
+	DB	'N'
+	DW	00211H,0
+	DB	'C'
+	DW	00211H,0D000H
+	DB	'V'
+	DW	00211H,0D000H
+	DB	'C'
+	DW	00211H,0C000H
+	DB	'V'
+	DW	00211H,0C000H
+	DB	'C'
+	DW	00211H,08000H
+	DB	'V'
+	DW	00211H,08000H
+	DB	'C'
+	DW	00211H,06000H
+	DB	'V'
+	DW	00211H,06000H
+	DB	'N'
+	DW	00345H,0
+	DB	'C'
+	DW	00345H,0D000H
+	DB	'V'
+	DW	00345H,0D000H
+	DB	'C'
+	DW	00345H,0C000H
+	DB	'V'
+	DW	00345H,0C000H
+	DB	'C'
+	DW	00345H,08000H
+	DB	'V'
+	DW	00345H,08000H
+	DB	'C'
+	DW	00345H,06000H
+	DB	'V'
+	DW	00345H,06000H
+
+TP:
+	DW	0
+ARM:
+	DB	0
+DHL:
+	DW	0
+DPTN:
+	DW	0
+SRES:
+	DW	0,0
+SCAPSP:
+	DW	0
+SAVSP:
+	DW	0
+STK:
+	DS	256
+
+	END

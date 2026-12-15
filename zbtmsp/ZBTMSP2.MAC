@@ -1,0 +1,478 @@
+;===============================================================
+; ZBTMSP2 - R800 MULUW broken form ED FB (MULUW HL,SP):
+; the range and persistence of the byte0 coefficient 5.
+;
+; Background (ZBTMSP, 2026-12-02): the broken SP form's
+; byte0 = (low byte of HL) * K, with K = 2 for the
+; natural SP and K = 5 when SP was loaded explicitly
+; just before, by either LD SP,(nn) (ED 7B) or
+; LD SP,HL (F9). Verdict then: K=5 is the trace of
+; "SP was written at all", not of the ED 7B path.
+;
+; Open points this probe closes:
+;  (a) Range: do the other SP load forms also give 5?
+;      LD SP,nn (31), LD SP,IX (DD F9), LD SP,IY (FD F9).
+;  (b) A confound in ZBTMSP: arm N ran with A=2 and
+;      arms C/V with A=5, so K numerically followed A.
+;      Here A is an independent variable: N with A=5
+;      and ED 7B with A=0/2 separate the two stories.
+;  (c) Persistence: after LD SP,(nn), insert a gap
+;      before the multiply - NOP x1 / x16 / x64, a
+;      register-pair write (BC / DE / HL), a legitimate
+;      MULUW (pair write + multiply), a late LD A,7
+;      (does K track the later A?), and stack traffic
+;      (PUSH BC / POP BC on the foreign SP).
+;
+; Method: ZBTMSP's slot, unchanged. Under DI, SP is
+; saved, the path sets SP (target D000H for every set
+; path; the value was shown irrelevant), the gap runs,
+; HL is reloaded from (DHLOP), and SLOTS captures SP
+; (ED 73) and executes ED FB. BC = DE = 0 at entry
+; except where a gap defines otherwise. HL operand
+; 0211H throughout (B0 = 11H * K stays exact for
+; K <= 15). A is set before the path (APRE), except
+; the LATE gap, which sets A=7 after the SP load.
+;
+; Output: header "ZBTMSP2", one line per case:
+;   01 7B A=0 G=---- SP=CFFE HL=0211 R=........ B0=.. K=..
+; SP is the value captured inside the slot (set value
+; minus 2 for the CALL's return push; for path N it is
+; the program's DOS stack). K is B0 divided by the low
+; byte of HL when exact, else "--".
+; Last line "END". MSX-DOS, turboR R800 mode.
+;===============================================================
+BDOS	EQU	0005H
+
+	.Z80
+	ASEG
+	ORG	0100H
+START:
+	LD	HL,(0006H)
+	LD	SP,HL
+	LD	HL,0
+	PUSH	HL
+	LD	DE,MSGHDR
+	CALL	PRSTR
+	LD	HL,CASET
+	LD	(TP),HL
+	LD	A,1
+	LD	(CNUM),A
+	LD	B,20
+CASELP:
+	PUSH	BC
+	CALL	RUNCASE
+	POP	BC
+	LD	A,(CNUM)
+	INC	A
+	LD	(CNUM),A
+	DJNZ	CASELP
+	LD	DE,MSGEND
+	CALL	PRSTR
+	JP	0000H
+
+;---------------------------------------------------------------
+; RUNCASE: run the case at (TP), print its line.
+; Record (5 bytes): PATH(1), GAP(1), APRE(1),
+; HLOP(2). The SP target is the fixed DSPVAL cell
+; (D000H) for every set path.
+; PATH: 0=N 1=LD SP,nn 2=LD SP,(nn) 3=LD SP,HL
+;       4=LD SP,IX 5=LD SP,IY
+; GAP: 0=none 1=NOP1 2=NOP16 3=NOP64 4=LD BC
+;      5=LD DE 6=LD HL 7=legit MULUW 8=late LD A,7
+;      9=PUSH/POP BC
+RUNCASE:
+	LD	HL,(TP)
+	LD	A,(HL)
+	LD	(CPATH),A
+	INC	HL
+	LD	A,(HL)
+	LD	(CGAP),A
+	INC	HL
+	LD	A,(HL)
+	LD	(CAPRE),A
+	INC	HL
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	LD	(DHLOP),DE
+	INC	HL
+	LD	(TP),HL
+	DI
+	LD	(SAVSP),SP
+	LD	A,(CAPRE)
+	LD	BC,0
+	LD	DE,0
+; ---- path ----
+	LD	A,(CPATH)
+	OR	A
+	JR	Z,PATHD
+	CP	1
+	JR	Z,P31
+	CP	2
+	JR	Z,P7B
+	CP	3
+	JR	Z,PF9
+	CP	4
+	JR	Z,PIX
+; PIY
+	LD	IY,(DSPVAL)
+	LD	SP,IY
+	JR	PATHD
+P31:
+	LD	SP,0D000H
+	JR	PATHD
+P7B:
+	LD	SP,(DSPVAL)
+	JR	PATHD
+PF9:
+	LD	HL,(DSPVAL)
+	LD	SP,HL
+	JR	PATHD
+PIX:
+	LD	IX,(DSPVAL)
+	LD	SP,IX
+PATHD:
+; ---- gap ----
+	LD	A,(CGAP)
+	OR	A
+	JR	Z,GAPD
+	CP	1
+	JR	Z,G1
+	CP	2
+	JR	Z,G2
+	CP	3
+	JR	Z,G3
+	CP	4
+	JR	Z,G4
+	CP	5
+	JR	Z,G5
+	CP	6
+	JR	Z,G6
+	CP	7
+	JR	Z,G7
+	CP	8
+	JR	Z,G8
+; G9: stack traffic on the foreign SP
+	PUSH	BC
+	POP	BC
+	JR	GAPD
+G1:
+	NOP
+	JR	GAPD
+G2:
+	LD	B,16
+G2L:
+	NOP
+	DJNZ	G2L
+	JR	GAPD
+G3:
+	LD	B,64
+G3L:
+	NOP
+	DJNZ	G3L
+	JR	GAPD
+G4:
+	LD	BC,01234H
+	JR	GAPD
+G5:
+	LD	DE,01234H
+	JR	GAPD
+G6:
+	LD	HL,09999H
+	JR	GAPD
+G7:
+	LD	BC,00456H
+	LD	HL,(DHLOP)
+	DB	0EDH,0C3H
+	JR	GAPD
+G8:
+	LD	A,7
+GAPD:
+	LD	HL,(DHLOP)
+	CALL	SLOTS
+	LD	(SRES),HL
+	LD	(SRES+2),DE
+	LD	SP,(SAVSP)
+	EI
+; ---- print ----
+	LD	A,(CNUM)
+	CALL	PRDEC8
+	LD	A,' '
+	CALL	PCH
+	LD	HL,PNAMES
+	LD	A,(CPATH)
+	CALL	PRNAME2
+	LD	DE,MS_A
+	CALL	PRSTR
+	LD	A,(CAPRE)
+	LD	E,A
+	LD	A,(CGAP)
+	CP	8
+	JR	NZ,PANORM
+	LD	E,7
+PANORM:
+	LD	A,E
+	CALL	PRH2
+	LD	DE,MS_G
+	CALL	PRSTR
+	LD	HL,GNAMES
+	LD	A,(CGAP)
+	CALL	PRNAME4
+	LD	DE,MS_SP
+	CALL	PRSTR
+	LD	HL,(SCAPSP)
+	CALL	PRH4
+	LD	DE,MS_HL
+	CALL	PRSTR
+	LD	HL,(DHLOP)
+	CALL	PRH4
+	LD	DE,MS_R
+	CALL	PRSTR
+	LD	HL,(SRES+2)
+	CALL	PRH4
+	LD	HL,(SRES)
+	CALL	PRH4
+	LD	DE,MS_B0
+	CALL	PRSTR
+	LD	A,(SRES)
+	CALL	PRH2
+	CALL	PRK
+	LD	DE,MSGNL
+	JP	PRSTR
+
+; PRNAME2 / PRNAME4: print the A-th fixed-width name
+; from the table at HL (2 or 4 chars per entry).
+PRNAME2:
+	LD	C,2
+	JR	PRNAM
+PRNAME4:
+	LD	C,4
+PRNAM:
+	OR	A
+	JR	Z,PRN2
+	LD	E,C
+PNL1:
+	INC	HL
+	DEC	E
+	JR	NZ,PNL1
+	DEC	A
+	JR	PRNAM
+PRN2:
+	LD	B,C
+PNL2:
+	LD	A,(HL)
+	INC	HL
+	PUSH	BC
+	PUSH	HL
+	CALL	PCH
+	POP	HL
+	POP	BC
+	DJNZ	PNL2
+	RET
+
+; PRDEC8: print A as decimal (1..20), no leading zeros.
+PRDEC8:
+	LD	B,0
+	LD	C,10
+PDL:
+	CP	C
+	JR	C,PDD
+	SUB	C
+	INC	B
+	JR	PDL
+PDD:
+	PUSH	AF
+	LD	A,B
+	OR	A
+	JR	Z,PD1
+	ADD	A,'0'
+	CALL	PCH
+PD1:
+	POP	AF
+	ADD	A,'0'
+	JP	PCH
+
+; PRK: print " K=xx" when B0 is an exact multiple of
+; the low byte of DHLOP, else " K=--". (As ZBTMSP.)
+PRK:
+	LD	DE,MS_K
+	CALL	PRSTR
+	LD	A,(DHLOP)
+	OR	A
+	JR	Z,PRKNG
+	LD	B,A
+	LD	A,(SRES)
+	LD	C,0
+PRKLP:
+	CP	B
+	JR	C,PRKEND
+	SUB	B
+	INC	C
+	JR	PRKLP
+PRKEND:
+	OR	A
+	JR	NZ,PRKNG
+	LD	A,C
+	JP	PRH2
+PRKNG:
+	LD	DE,MS_KNG
+	JP	PRSTR
+
+; SLOTS: capture SP, run ED FB, return. The CALL here
+; is the only stack use while a foreign SP is loaded.
+; (Identical to ZBTMSP.)
+SLOTS:
+	LD	(SCAPSP),SP
+	DB	0EDH,0FBH
+	RET
+
+;---------------------------------------------------------------
+; Print helpers (BDOS-safe, as ZBTMSP).
+PRSTR:
+	LD	C,9
+	JP	BDOS
+PCH:
+	LD	E,A
+	LD	C,2
+	PUSH	AF
+	PUSH	BC
+	PUSH	DE
+	PUSH	HL
+	CALL	BDOS
+	POP	HL
+	POP	DE
+	POP	BC
+	POP	AF
+	RET
+PRH4:
+	PUSH	HL
+	LD	A,H
+	CALL	PRH2
+	POP	HL
+	LD	A,L
+	JR	PRH2
+PRH2:
+	PUSH	AF
+	RRCA
+	RRCA
+	RRCA
+	RRCA
+	CALL	PRNIB
+	POP	AF
+PRNIB:
+	PUSH	AF
+	PUSH	BC
+	PUSH	DE
+	PUSH	HL
+	AND	0FH
+	CP	10
+	JR	C,PRN1
+	ADD	A,7
+PRN1:
+	ADD	A,'0'
+	LD	E,A
+	LD	C,2
+	CALL	BDOS
+	POP	HL
+	POP	DE
+	POP	BC
+	POP	AF
+	RET
+
+;---------------------------------------------------------------
+MSGHDR:
+	DB	'ZBTMSP2',13,10,'$'
+MSGEND:
+	DB	'END',13,10,'$'
+MSGNL:
+	DB	13,10,'$'
+MS_A:
+	DB	' A=','$'
+MS_G:
+	DB	' G=','$'
+MS_SP:
+	DB	' SP=','$'
+MS_HL:
+	DB	' HL=','$'
+MS_R:
+	DB	' R=','$'
+MS_B0:
+	DB	' B0=','$'
+MS_K:
+	DB	' K=','$'
+MS_KNG:
+	DB	'--','$'
+PNAMES:
+	DB	'N-','31','7B','F9','IX','IY'
+GNAMES:
+	DB	'----','NOP1','NP16','NP64'
+	DB	'LDBC','LDDE','LDHL','MUL '
+	DB	'LATE','PUPO'
+
+;---------------------------------------------------------------
+; Cases: PATH, GAP, APRE, HLOP (0211H throughout).
+CASET:
+	DB	0,0,0
+	DW	00211H
+	DB	0,0,2
+	DW	00211H
+	DB	0,0,5
+	DW	00211H
+	DB	2,0,0
+	DW	00211H
+	DB	2,0,2
+	DW	00211H
+	DB	2,0,5
+	DW	00211H
+	DB	1,0,0
+	DW	00211H
+	DB	3,0,0
+	DW	00211H
+	DB	4,0,0
+	DW	00211H
+	DB	5,0,0
+	DW	00211H
+	DB	2,1,0
+	DW	00211H
+	DB	2,2,0
+	DW	00211H
+	DB	2,3,0
+	DW	00211H
+	DB	2,4,0
+	DW	00211H
+	DB	2,5,0
+	DW	00211H
+	DB	2,6,0
+	DW	00211H
+	DB	2,7,0
+	DW	00211H
+	DB	2,8,0
+	DW	00211H
+	DB	2,9,0
+	DW	00211H
+	DB	1,2,0
+	DW	00211H
+
+;---------------------------------------------------------------
+TP:
+	DW	0
+CNUM:
+	DB	0
+CPATH:
+	DB	0
+CGAP:
+	DB	0
+CAPRE:
+	DB	0
+DHLOP:
+	DW	0
+DSPVAL:
+	DW	0D000H
+SRES:
+	DW	0,0
+SCAPSP:
+	DW	0
+SAVSP:
+	DW	0
+
+	END

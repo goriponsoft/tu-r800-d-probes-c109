@@ -1,0 +1,30 @@
+; ZBTUNR.MAC - test table: undefined / undocumented, group N (risk) - ED A4H / ED B5H, between the assigned block encodings
+;
+; Split 2026-12-02 from the combined ZBTUND draft for
+; isolated capture (see splitUND.py). Isolated on purpose: if either encoding shows block-like behaviour
+; on real hardware it can hang the runner; run this COM last.
+; Expected values follow the documented undocumented-Z80
+; model; real hardware is the arbiter. Record layout is
+; in ZBCORE.MAC. All cases are CPU mask 3 (Z80 and R800).
+
+	.Z80
+	PUBLIC	ZBTUNR
+
+	CSEG
+ZBTUNR:
+; N8: ED A4H (unassigned) - 2-byte NOP, all registers and F=69H preserved (between block encodings - see header)
+	DB	'N','8'
+	DB	3,0
+	DW	1169H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0A4H,00H,00H,00H,00H,00H,00H
+; N9: ED B5H (unassigned) - 2-byte NOP, all registers and F=87H preserved (between block encodings - see header)
+	DB	'N','9'
+	DB	3,0
+	DW	2287H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0B5H,00H,00H,00H,00H,00H,00H
+; end of table
+	DW	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+
+	END

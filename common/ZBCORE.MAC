@@ -1,0 +1,387 @@
+; ZBCORE.MAC - Z80 series CPU instruction test bench: core
+;
+; The core is OS-free: no BDOS, no console, no file access.
+; A host wrapper (ZBMAIN.MAC for MSX-DOS) owns all of that.
+;
+; Public entries:
+;   ZB_RUN  HL = test table, DE = result buffer, A = CPU mask
+;   ZB_CMP  HL = result record, DE = golden record
+;           -> A = difference mask (0 = PASS; see ZB_CMP).
+;           The compare lives in the core so a future v2
+;           mailbox runner can reuse it unchanged; wrappers
+;           only display what the mask says.
+;           -> BC = number of cases executed
+;           Interrupts are disabled while a case runs and are
+;           NOT re-enabled by the core; the wrapper owns the
+;           interrupt policy of the host environment.
+;
+; Test case record (34 bytes; a record with ID 0000h ends the
+; table):
+;   +0  DB id1,id2     test ID (2 ASCII chars)
+;   +2  DB cpu         CPU mask: 1=Z80 2=R800 4=R80 8=R900
+;   +3  DB opt         1=digest scratch, 2=use shadow regs,
+;                      4=HL/IX/IY fields are scratch offsets
+;                        (all three; a 0 field points at SCRB)
+;   +4  DW af,bc,de,hl,ix,iy   initial main registers
+;   +16 DW af2,bc2,de2,hl2     initial shadow registers
+;   +24 DB fill        scratch fill seed (byte i := seed+i)
+;   +25 DB len         code length (1..8)
+;   +26 DB code[8]     instruction bytes (rest padded with 0)
+;
+; Result record (28 bytes per executed case):
+;   +0  DW id
+;   +2  DW af,bc,de,hl,ix,iy,sp    captured main registers
+;   +16 DW af2,bc2,de2,hl2         captured shadow registers
+;   +24 DW memsum      scratch digest (0 unless opt bit0)
+;   +26 DW 0           reserved
+;
+; The instruction bytes are copied to an exec buffer, a RET is
+; appended, registers are loaded, and the buffer is called.
+; SP after the return is captured too, so a stack imbalance
+; shows up as an SP that differs from the test stack top.
+;
+; Out of scope for this runner (a v2 mailbox runner is planned
+; for them): instructions that write SP, jump away, HALT, or
+; loop forever. Interrupt state, I and R are not captured.
+
+	.Z80
+	PUBLIC	ZB_RUN
+	PUBLIC	ZB_CMP
+	PUBLIC	SCRB
+
+	CSEG
+;---------------------------------------------------------------
+; ZB_RUN - run every case in the table whose CPU mask overlaps
+; the mask in A, filling one result record per executed case.
+ZB_RUN:
+	LD	(TPTR),HL
+	LD	(RPTR),DE
+	LD	(CMSK),A
+	LD	HL,0
+	LD	(CNT),HL
+ZLOOP:
+	LD	HL,(TPTR)
+	LD	A,(HL)
+	INC	HL
+	OR	(HL)		; ID == 0000h ?
+	JR	Z,ZDONE
+	INC	HL		; +2: cpu mask
+	LD	A,(CMSK)
+	AND	(HL)
+	JR	Z,ZSKIP
+	CALL	ZEXEC
+	LD	HL,(RPTR)
+	LD	DE,28
+	ADD	HL,DE
+	LD	(RPTR),HL
+	LD	HL,(CNT)
+	INC	HL
+	LD	(CNT),HL
+ZSKIP:
+	LD	HL,(TPTR)
+	LD	DE,34
+	ADD	HL,DE
+	LD	(TPTR),HL
+	JR	ZLOOP
+ZDONE:
+	LD	BC,(CNT)
+	RET
+
+;---------------------------------------------------------------
+; ZEXEC - execute the case at (TPTR), write its result record
+; at (RPTR). Runs on the caller's stack except while the test
+; code itself runs (test stack). All runner state is in DSEG,
+; so the test code may clobber every register.
+ZEXEC:
+	LD	(SVSP),SP	; for the return from the capture point
+	LD	HL,(TPTR)
+	LD	DE,3
+	ADD	HL,DE
+	LD	A,(HL)		; +3: opt
+	LD	(OPT),A
+	LD	HL,(TPTR)
+	LD	DE,24
+	ADD	HL,DE
+	LD	A,(HL)		; +24: fill seed
+	; fill the scratch: byte i := seed + i
+	LD	HL,SCRB
+	LD	B,0
+ZFILL:
+	LD	(HL),A
+	INC	A
+	INC	HL
+	DJNZ	ZFILL
+	; copy the instruction bytes to the exec buffer, append RET
+	LD	HL,(TPTR)
+	LD	DE,25
+	ADD	HL,DE
+	LD	B,(HL)		; +25: code length (1..8)
+	LD	HL,(TPTR)
+	LD	DE,26
+	ADD	HL,DE
+	LD	DE,XBUF
+ZCPY:
+	LD	A,(HL)
+	LD	(DE),A
+	INC	HL
+	INC	DE
+	DJNZ	ZCPY
+	LD	A,0C9H
+	LD	(DE),A		; RET
+	; stage the initial register values with one block copy
+	; (the record layout and the staging layout agree)
+	LD	HL,(TPTR)
+	LD	DE,4
+	ADD	HL,DE
+	LD	DE,S_AF
+	LD	BC,12
+	LDIR
+	; with opt bit2 the HL/IX/IY fields are scratch offsets:
+	; turn the staged copies into absolute addresses
+	LD	A,(OPT)
+	AND	4
+	JR	Z,ZPTR0
+	LD	BC,SCRB
+	LD	HL,(S_HL)
+	ADD	HL,BC
+	LD	(S_HL),HL
+	LD	HL,(S_IX)
+	ADD	HL,BC
+	LD	(S_IX),HL
+	LD	HL,(S_IY)
+	ADD	HL,BC
+	LD	(S_IY),HL
+ZPTR0:
+	; stage the shadow values (copied even when unused)
+	LD	HL,(TPTR)
+	LD	DE,16
+	ADD	HL,DE
+	LD	DE,S_AF2
+	LD	BC,8
+	LDIR
+	; stage the result ID now; the rest is filled at capture
+	LD	HL,(TPTR)
+	LD	DE,R_ID
+	LD	BC,2
+	LDIR
+	; load the shadow registers if the case asks for them
+	LD	A,(OPT)
+	AND	2
+	JR	Z,ZNSHD
+	LD	HL,(S_AF2)
+	PUSH	HL
+	EX	AF,AF'
+	POP	AF		; AF' := staged value
+	EX	AF,AF'
+	EXX
+	LD	BC,(S_BC2)
+	LD	DE,(S_DE2)
+	LD	HL,(S_HL2)
+	EXX
+ZNSHD:
+	; critical section: load registers and run the test code
+	DI
+	LD	SP,TSTK+64
+	LD	HL,ZBACK
+	PUSH	HL		; return address for the test RET
+	LD	BC,(S_BC)
+	LD	DE,(S_DE)
+	LD	IX,(S_IX)
+	LD	IY,(S_IY)
+	LD	HL,(S_AF)
+	PUSH	HL
+	LD	HL,(S_HL)
+	POP	AF
+	JP	XBUF
+ZBACK:
+	; capture everything before anything can clobber it
+	LD	(R_SP),SP
+	LD	(R_HL),HL
+	LD	(R_BC),BC
+	LD	(R_DE),DE
+	LD	(R_IX),IX
+	LD	(R_IY),IY
+	PUSH	AF
+	POP	HL
+	LD	(R_AF),HL
+	EX	AF,AF'
+	EXX
+	LD	(R_HL2),HL
+	LD	(R_BC2),BC
+	LD	(R_DE2),DE
+	PUSH	AF
+	POP	HL
+	LD	(R_AF2),HL
+	EXX
+	EX	AF,AF'
+	LD	SP,(SVSP)	; back to the caller's stack
+	; scratch digest: acc = rol(acc) + byte, 256 bytes.
+	; The rotation keeps every byte influential; a plain
+	; acc*2 sum would shift the early bytes out of the word.
+	LD	HL,0
+	LD	(R_MEM),HL
+	LD	A,(OPT)
+	AND	1
+	JR	Z,ZDGDN
+	LD	IX,SCRB
+	LD	B,0
+	LD	HL,0
+ZDGLP:
+	LD	A,(IX+0)
+	INC	IX
+	ADD	HL,HL		; shift left, bit15 -> carry
+	JR	NC,ZDGN1
+	INC	L		; rotate the carry back into bit0
+ZDGN1:
+	ADD	A,L
+	LD	L,A
+	JR	NC,ZDGNX
+	INC	H
+ZDGNX:
+	DJNZ	ZDGLP
+	LD	(R_MEM),HL
+ZDGDN:
+	LD	HL,0
+	LD	(R_RES),HL
+	; copy the staged result record to the result buffer
+	LD	HL,R_ID
+	LD	DE,(RPTR)
+	LD	BC,28
+	LDIR
+	RET
+
+;---------------------------------------------------------------
+; ZB_CMP - compare one result record against one golden record.
+;   HL = result record, DE = golden record
+;   -> A = difference mask (0 = PASS):
+;        bit0 AF, bit1 BC, bit2 DE, bit3 HL, bit4 IX, bit5 IY,
+;        bit6 MEM, bit7 ID mismatch.
+;   SP (+14), the shadow registers (+16..+22) and the reserved
+;   word (+26) are NOT compared: they are environment values
+;   (stack top follows the link layout; shadow regs are DOS /
+;   BIOS leftovers when opt bit1 is unused). See ZBTGOLD.MAC
+;   and makegold.py for the mask rationale. Silicon-dependent
+;   cases, when added, are handled by masking at this level or
+;   by pinning the golden to its named reference machine.
+;   Clobbers BC, DE, HL.
+ZB_CMP:
+	LD	(CMPR),HL
+	LD	(CMPG),DE
+	XOR	A
+	LD	(CMPD),A
+	; ID bytes (+0, +1)
+	LD	HL,(CMPR)
+	LD	A,(HL)
+	LD	HL,(CMPG)
+	CP	(HL)
+	JR	NZ,ZCIDF
+	LD	HL,(CMPR)
+	INC	HL
+	LD	A,(HL)
+	LD	HL,(CMPG)
+	INC	HL
+	CP	(HL)
+	JR	Z,ZCIDO
+ZCIDF:
+	LD	A,80H
+	LD	(CMPD),A
+ZCIDO:
+	LD	HL,CMPOFF
+	LD	(CMPOP),HL
+	LD	A,1
+	LD	(CMPM),A
+	LD	A,7
+	LD	(CMPN),A
+ZCLP:
+	LD	HL,(CMPOP)
+	LD	A,(HL)
+	INC	HL
+	LD	(CMPOP),HL
+	LD	(CMPO),A		; field offset
+	; result word -> DE
+	LD	HL,(CMPR)
+	CALL	ZCADD
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	; golden word: differs in either byte -> set the bit
+	LD	HL,(CMPG)
+	LD	A,(CMPO)
+	CALL	ZCADD
+	LD	A,(HL)
+	CP	E
+	JR	NZ,ZCDIF
+	INC	HL
+	LD	A,(HL)
+	CP	D
+	JR	Z,ZCNDF
+ZCDIF:
+	LD	A,(CMPD)
+	LD	B,A
+	LD	A,(CMPM)
+	OR	B
+	LD	(CMPD),A
+ZCNDF:
+	LD	A,(CMPM)
+	ADD	A,A
+	LD	(CMPM),A
+	LD	A,(CMPN)
+	DEC	A
+	LD	(CMPN),A
+	JR	NZ,ZCLP
+	LD	A,(CMPD)
+	RET
+; ZCADD - HL := HL + A (offset). Clobbers A only.
+ZCADD:
+	ADD	A,L
+	LD	L,A
+	RET	NC
+	INC	H
+	RET
+; strict-field offsets in mask order (AF,BC,DE,HL,IX,IY,MEM)
+CMPOFF:
+	DB	2,4,6,8,10,12,24
+
+	DSEG
+SVSP:	DS	2		; caller SP at ZEXEC entry
+TPTR:	DS	2		; current test case
+RPTR:	DS	2		; current result record
+CNT:	DS	2		; executed case count
+CMSK:	DS	1		; CPU mask from ZB_RUN
+OPT:	DS	1		; current case option bits
+S_AF:	DS	2		; staged initial registers
+S_BC:	DS	2
+S_DE:	DS	2
+S_HL:	DS	2
+S_IX:	DS	2
+S_IY:	DS	2
+S_AF2:	DS	2		; staged initial shadow registers
+S_BC2:	DS	2
+S_DE2:	DS	2
+S_HL2:	DS	2
+R_ID:	DS	2		; staged result record (28 bytes)
+R_AF:	DS	2
+R_BC:	DS	2
+R_DE:	DS	2
+R_HL:	DS	2
+R_IX:	DS	2
+R_IY:	DS	2
+R_SP:	DS	2
+R_AF2:	DS	2
+R_BC2:	DS	2
+R_DE2:	DS	2
+R_HL2:	DS	2
+R_MEM:	DS	2
+R_RES:	DS	2
+CMPR:	DS	2		; ZB_CMP: result record pointer
+CMPG:	DS	2		; ZB_CMP: golden record pointer
+CMPOP:	DS	2		; ZB_CMP: offset-table pointer
+CMPD:	DS	1		; ZB_CMP: difference mask being built
+CMPM:	DS	1		; ZB_CMP: current field bit
+CMPN:	DS	1		; ZB_CMP: fields left
+CMPO:	DS	1		; ZB_CMP: current field offset
+XBUF:	DS	9		; exec buffer (8 bytes + RET)
+TSTK:	DS	64		; test stack
+SCRB:	DS	256		; scratch area for memory operands
+
+	END

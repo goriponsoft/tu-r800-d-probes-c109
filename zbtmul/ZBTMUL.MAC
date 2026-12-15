@@ -1,0 +1,223 @@
+; ZBTMUL.MAC - test table: R800 multiplication
+;
+; STATUS (2026-12-02): all 16 cases are golden-ized into
+; GOLDR (see ZBTGOLD.MAC; ZBNEW-20261202.log, FS-A1ST,
+; R800 mode). The records reproduced identically across
+; three independent R800 captures (2026-11-29 x2,
+; 2026-12-01) before golden-ization. uCsim has no R800
+; multiplication unit, so real hardware (FS-A1ST, R800
+; mode) remains the sole arbiter. All cases are CPU
+; mask 2 (R800 only). Background claims are in
+; ../r800-multiplication-notes.md.
+;
+; Coverage: MULUB A,r - ED C1/C9/D1/D9 (official
+; B/C/D/E), ED E1/E9 (unofficial H/L, reported correct),
+; ED F1 (the (HL) slot: reported to read NO memory and
+; compute A,A instead), ED F9 (unofficial A).
+; MULUW HL,rr - ED C3/F3 (official BC/SP), ED D3/E3
+; (multiplier DE/HL: result BROKEN on real hardware).
+; Mirrors ED CB/DB/EB/FB (reported to run the same
+; MULUW circuits as BC/DE/HL/SP). Record layout is in
+; ZBCORE.MAC.
+;
+; Register-mixup principle (DESIGN.md, extended for
+; multiplication per the task): multiplicand, multiplier
+; and result registers hold mutually distinct values and
+; HL / IX / IY hold distinct decoys (or, for the (HL)
+; case M7, distinct scratch offsets 0080h/0040h/00C0h
+; whose bytes 40h/00h/80h all differ from A=09h), so a
+; register mixup and a mid-computation overwrite of the
+; multiplier both change the captured result.
+;
+; BROKEN cases (W3/W4/V1/V2/V3): the naive product in
+; the comment is a reference only and is NOT the
+; expected value; the broken value itself is the
+; golden, by design. Current knowledge (ZBTMUL2 /
+; ZBTMUL3 captures, 2026-12-01): the broken forms
+; ignore the partner register's live value entirely -
+; the result is a function of HL and the execution
+; path. In THIS harness context the values are
+; DE:HL = 0000:(HL AND FF00H) for W4/V1/V2/V3 and
+; 0000:0000 for W3. Broken values are harness-context
+; dependent: the byte0 coefficient rule measured in
+; the ZBTMUL3 harness (see the multiplication notes)
+; does NOT transfer to this context and must not be
+; encoded as expectations here.
+;
+; SP cases (W2/V4): pinned since 2026-12-02. The case
+; code CALLs PINW2 / PINV4 (below), which stash the
+; entry SP to a fixed cell, set SP = 0C000H (absolute
+; constant, inside the TPA; no memory is accessed
+; through SP while it is loaded, and the cases run
+; under DI), execute the multiply, and restore SP.
+; Stability verified 2026-12-02 (ZBTW2V capture):
+; P1-P4 and Q1-Q4 are strict-field identical across
+; varied predecessor cases and equal ZBNEW's W2/V4.
+; Pinned results: W2 DE:HL = 0002:4000,
+; V4 DE:HL = 0000:0000.
+;
+; Flag model (tentative; turboR Technical Handbook
+; A.8 as summarised in the notes): S=0, PV=0, H and N
+; preserved, Z and C change with the result. The exact
+; Z/C derivation and any XF/YF behaviour are unfixed;
+; comments give F without XF/YF (bits 5/3 shown as 0)
+; and the golden capture fixes the rule.
+
+	.Z80
+	PUBLIC	ZBTMUL
+	PUBLIC	PINW2
+	PUBLIC	PINV4
+
+	CSEG
+ZBTMUL:
+; M1: MULUB A,B (ED C1H, official) - A=12H, B=34H -> HL=03A8H, F(tent)=13H (H/N preserved)
+	DB	'M','1'
+	DB	2,1
+	DW	1212H,34A5H,225AH,0BEEFH,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0C1H,00H,00H,00H,00H,00H,00H
+; M2: MULUB A,C (ED C9H, official) - A=0FFH, C=02H -> HL=01FEH, F(tent)=01H
+	DB	'M','2'
+	DB	2,1
+	DW	0FF00H,0A502H,335AH,0BEEFH,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0C9H,00H,00H,00H,00H,00H,00H
+; M3: MULUB A,D (ED D1H, official) - A=07H, D=19H -> HL=00AFH, F(tent)=12H (H/N preserved)
+	DB	'M','3'
+	DB	2,1
+	DW	0712H,11A5H,195AH,0BEEFH,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0D1H,00H,00H,00H,00H,00H,00H
+; M4: MULUB A,E (ED D9H, official) - A=80H, E=03H -> HL=0180H, F(tent)=01H
+	DB	'M','4'
+	DB	2,1
+	DW	8000H,11A5H,2203H,0BEEFH,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0D9H,00H,00H,00H,00H,00H,00H
+; M5: MULUB A,H (ED E1H, unofficial, reported correct) - A=11H, H=2CH -> HL=02ECH, F(tent)=01H
+	DB	'M','5'
+	DB	2,1
+	DW	1100H,11A5H,225AH,2C5EH,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0E1H,00H,00H,00H,00H,00H,00H
+; M6: MULUB A,L (ED E9H, unofficial, reported correct) - A=13H, L=0FH -> HL=011DH, F(tent)=13H (H/N preserved)
+	DB	'M','6'
+	DB	2,1
+	DW	1312H,11A5H,225AH,0A50FH,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0E9H,00H,00H,00H,00H,00H,00H
+; M7: MULUB A,(HL)-slot (ED F1H, unofficial) - claim: memory NOT read, A,A computed -> HL=0051H. Scratch byte at (HL) is 40H (would give 0240H), A=09H, F(tent)=00H
+	DB	'M','7'
+	DB	2,5
+	DW	0900H,11A5H,225AH,0080H,0040H,00C0H
+	DW	0,0,0,0
+	DB	192,2,0EDH,0F1H,00H,00H,00H,00H,00H,00H
+; M8: MULUB A,A (ED F9H, unofficial, reported correct) - A=0EH -> HL=00C4H, F(tent)=00H
+	DB	'M','8'
+	DB	2,1
+	DW	0E00H,11A5H,225AH,0BEEFH,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0F9H,00H,00H,00H,00H,00H,00H
+; W1: MULUW HL,BC (ED C3H, official) - HL=0123H x multiplier -> DE:HL=0004EDC2H, F(tent)=13H
+	DB	'W','1'
+	DB	2,1
+	DW	0012H,0456H,0BEEFH,0123H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0C3H,00H,00H,00H,00H,00H,00H
+; W2: MULUW HL,SP (ED F3H, official) - HL=0003H x SP. Since
+; 2026-12-02 the case calls PINW2 (below), which sets SP to
+; the fixed value 0C000H before the multiply, so the product
+; no longer depends on the runner's test-stack address or
+; the link layout. Expected DE:HL = 0002:4000H if the SP
+; tap computes normally on the pinned path; the golden is
+; the capture, after the ZBTW2V stability run (see the
+; snippet comment).
+	DB	'W','2'
+	DB	2,1
+	DW	0000H,11A5H,225AH,0003H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,3,0CDH
+	DW	PINW2
+	DB	00H,00H,00H,00H,00H
+; W3: MULUW HL,DE (ED D3H, unofficial) - BROKEN on real hardware: naive product 0234H x 0567H = 000BE6ECH is a reference only, NOT the expected value; the broken captured value is the golden (capture twice)
+	DB	'W','3'
+	DB	2,1
+	DW	0000H,11A5H,0567H,0234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0D3H,00H,00H,00H,00H,00H,00H
+; W4: MULUW HL,HL (ED E3H, unofficial) - BROKEN on real hardware: naive product 0345H x 0345H = 000AB099H is a reference only, NOT the expected value; the broken captured value is the golden (capture twice)
+	DB	'W','4'
+	DB	2,1
+	DW	0000H,11A5H,225AH,0345H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0E3H,00H,00H,00H,00H,00H,00H
+; V1: MULUW HL,BC mirror (ED CBH, unofficial) - HL=0211H x multiplier -> DE:HL=00065A43H, F(tent)=01H
+	DB	'V','1'
+	DB	2,1
+	DW	0000H,0313H,0BEEFH,0211H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0CBH,00H,00H,00H,00H,00H,00H
+; V2: MULUW HL,DE mirror (ED DBH, unofficial) - BROKEN on real hardware: naive product 0421H x 0523H = 00153583H is a reference only, NOT the expected value; the broken captured value is the golden (capture twice)
+	DB	'V','2'
+	DB	2,1
+	DW	0000H,11A5H,0523H,0421H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0DBH,00H,00H,00H,00H,00H,00H
+; V3: MULUW HL,HL mirror (ED EBH, unofficial) - BROKEN on real hardware: naive product 0611H x 0611H = 0024CD21H is a reference only, NOT the expected value; the broken captured value is the golden (capture twice)
+	DB	'V','3'
+	DB	2,1
+	DW	0000H,11A5H,225AH,0611H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0EBH,00H,00H,00H,00H,00H,00H
+; V4: MULUW HL,SP mirror (ED FBH, unofficial) - HL=0005H x
+; SP. Since 2026-12-02 the case calls PINV4 (below), which
+; sets SP to the fixed value 0C000H before the multiply
+; (same pinning as W2). The naive product would be
+; 0003:C000H; what the mirror form returns on the pinned
+; path is for the capture to say, after the ZBTW2V
+; stability run.
+	DB	'V','4'
+	DB	2,1
+	DW	0000H,11A5H,225AH,0005H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,3,0CDH
+	DW	PINV4
+	DB	00H,00H,00H,00H,00H
+; end of table
+	DW	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+
+;---------------------------------------------------------------
+; Pinned SP-form execution (2026-12-02). W2 / V4 call these
+; snippets instead of running ED F3H / FBH inline, because
+; the SP operand of an inline run is the runner's own test
+; stack address (TSTK+62), which changes with the link
+; layout of ZBENCH.COM and made a fixed golden impossible.
+; The snippet saves the entry SP in a fixed cell, loads SP
+; with the absolute constant 0C000H (inside the TPA, above
+; the program, below the DOS resident part; no memory is
+; accessed through SP while it is loaded - the multiply
+; only reads its value), executes the multiply, restores
+; SP and returns. The whole path - ZBCORE's register-load
+; lead-in, the exec buffer, this snippet, the SP value -
+; is then fixed; the only remaining variable is the
+; prepared-data state left by predecessor cases, which the
+; ZBTW2V stability table probes by running the pinned
+; cases at several table positions behind different
+; predecessors. Cases run under DI (ZBCORE), so no
+; interrupt can observe the temporary SP.
+PINW2:
+	LD	(SVSPW),SP	; ED 73H: stash entry SP
+	LD	SP,0C000H	; pinned operand value
+	DB	0EDH,0F3H	; MULUW HL,SP
+	LD	SP,(SVSPW)	; ED 7BH: restore
+	RET
+PINV4:
+	LD	(SVSPW),SP
+	LD	SP,0C000H
+	DB	0EDH,0FBH	; MULUW HL,SP (mirror)
+	LD	SP,(SVSPW)
+	RET
+SVSPW:
+	DW	0
+
+	END

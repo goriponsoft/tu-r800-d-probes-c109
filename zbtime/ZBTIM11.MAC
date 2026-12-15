@@ -1,0 +1,527 @@
+;===============================================================
+; ZBTIM11 - R800 multiplication stream shape cell (ZBTIME
+; Rev.11, cell C). R800 mode, turboR (FS-A1ST).
+;
+; Background: the fast stream regime of R800 MULUB /
+; MULUW has so far reproduced only with one code shape -
+; a block of 32 copies of the instruction, called 8192
+; times (262144 multiplies in total). Smaller windows
+; with the same block, and other shapes tried, all fell
+; to the slow regime (about 15.3 / 39.4 cycles per
+; instruction instead of about 1.3 / 4.4).
+;
+; Question: is the gate the TOTAL multiply count, or
+; the SHAPE (copies per block x calls)? This program
+; times, for MULUB A,B and MULUW HL,BC:
+;   C64: 64 copies x 4096 calls  (total 262144 - the
+;        same total as the known fast shape, doubled
+;        block, halved window)
+;   C32: 32 copies x 8192 calls  (the known fast shape,
+;        in-run reference)
+;   S32: 32 copies x 1024 calls  (the known slow shape,
+;        in-run reference)
+; If C64 lands on the fast figures, the gate is the
+; total count; if it lands on the slow figures, the
+; gate is the shape.
+;
+; Timing: system timer ports 0E6h/0E7h (1 tick =
+; 3.911 us = 28.0 cycles at 7.16 MHz), interrupts off
+; during measurement, the bare-RET empty loop at the
+; same window subtracted. A window is measured in
+; segments of at most 512 (64-copy) or 1024 (32-copy)
+; calls so one segment stays inside the 16-bit timer;
+; segment deltas are summed in 32 bits. Cycles per
+; instruction x10 = delta(ticks) x 280 / total count.
+;
+; Output (ASCII, one line per cell):
+;   SHP MULUB C64 W4096 D=ddddd T=ttt
+; D is the raw tick delta, T is cycles/instr x10
+; (truncated). First line "ZBTIM11", last line "END".
+;===============================================================
+BDOS	EQU	0005H
+TIML	EQU	0E6H
+TIMH	EQU	0E7H
+
+	.Z80
+	ORG	0100H
+START:
+	LD	SP,STK+256
+	LD	DE,MSGHDR
+	CALL	PRSTR
+	; ---- instruction loop: CODE2 = C1h, then C3h
+	LD	A,0C1H
+	LD	(CODE2),A
+	LD	HL,NMMULUB
+	LD	(NMPTR),HL
+	CALL	DOINSN
+	LD	A,0C3H
+	LD	(CODE2),A
+	LD	HL,NMMULUW
+	LD	(NMPTR),HL
+	CALL	DOINSN
+	LD	DE,MSGFTR
+	CALL	PRSTR
+	LD	C,0
+	JP	BDOS
+
+; DOINSN: fill the block with CODE2, run the 3 shapes.
+DOINSN:
+	LD	HL,BLKBUF
+	LD	B,64
+	LD	A,(CODE2)
+	LD	C,A
+DF1:
+	LD	(HL),0EDH
+	INC	HL
+	LD	(HL),C
+	INC	HL
+	DJNZ	DF1
+	LD	(HL),0C9H	; RET after copy 64
+	; shape A: 64 copies x 4096, seg 512, shift 18
+	LD	A,64
+	LD	(COPIES),A
+	LD	HL,4096
+	LD	(WINDOW),HL
+	LD	HL,512
+	LD	(SEG),HL
+	LD	A,18
+	LD	(SHCNT),A
+	CALL	DOSHAPE
+	; shape B: 32 copies x 8192, seg 1024, shift 18
+	LD	A,32
+	LD	(COPIES),A
+	LD	HL,8192
+	LD	(WINDOW),HL
+	LD	HL,1024
+	LD	(SEG),HL
+	LD	A,18
+	LD	(SHCNT),A
+	CALL	DOSHAPE
+	; shape C: 32 copies x 1024, seg 1024, shift 15
+	LD	A,32
+	LD	(COPIES),A
+	LD	HL,1024
+	LD	(WINDOW),HL
+	LD	HL,1024
+	LD	(SEG),HL
+	LD	A,15
+	LD	(SHCNT),A
+	CALL	DOSHAPE
+	RET
+
+; DOSHAPE: set the block length, measure target and
+; empty, print one SHP line.
+DOSHAPE:
+	LD	A,(COPIES)
+	CP	64
+	JR	Z,DS64
+	LD	A,0C9H
+	LD	(BLKBUF+64),A	; RET after copy 32
+	JR	DSGO
+DS64:
+	LD	A,0EDH
+	LD	(BLKBUF+64),A	; copy 33 begins
+DSGO:
+	LD	HL,BLKBUF
+	LD	(BLKPTR),HL
+	CALL	SEGMEAS
+	LD	HL,(ACC32)
+	LD	(DTGT),HL
+	LD	HL,(ACC32+2)
+	LD	(DTGT+2),HL
+	LD	HL,EMPTYB
+	LD	(BLKPTR),HL
+	CALL	SEGMEAS
+	; DELTA32 = DTGT - ACC32 (the empty sum)
+	LD	HL,(DTGT)
+	LD	DE,(ACC32)
+	OR	A
+	SBC	HL,DE
+	LD	(DELTA32),HL
+	LD	HL,(DTGT+2)
+	LD	DE,(ACC32+2)
+	SBC	HL,DE
+	LD	(DELTA32+2),HL
+	; print: SHP <name> C<copies> W<window> D=<d> T=<t>
+	LD	DE,MSHP
+	CALL	PRSTR
+	LD	DE,(NMPTR)
+	CALL	PRSTR
+	LD	DE,MC
+	CALL	PRSTR
+	LD	A,(COPIES)
+	LD	(TMPW),A
+	XOR	A
+	LD	(TMPW+1),A
+	LD	HL,TMPW
+	CALL	LDDVD16
+	CALL	PRDEC32
+	LD	DE,MW
+	CALL	PRSTR
+	LD	HL,WINDOW
+	CALL	LDDVD16
+	CALL	PRDEC32
+	LD	DE,MD
+	CALL	PRSTR
+	LD	HL,(DELTA32)
+	LD	(DVD32),HL
+	LD	HL,(DELTA32+2)
+	LD	(DVD32+2),HL
+	CALL	PRDEC32
+	LD	DE,MT
+	CALL	PRSTR
+	; T = DELTA32 x 280 >> SHCNT
+	LD	HL,(DELTA32)
+	LD	(DVD32),HL
+	LD	HL,(DELTA32+2)
+	LD	(DVD32+2),HL
+	LD	HL,280
+	CALL	MUL32X16
+	LD	A,(SHCNT)
+	LD	B,A
+DSSH:
+	LD	HL,(DVD32+2)
+	SRL	H
+	RR	L
+	LD	(DVD32+2),HL
+	LD	HL,(DVD32)
+	RR	H
+	RR	L
+	LD	(DVD32),HL
+	DJNZ	DSSH
+	CALL	PRDEC32
+	JP	PRCRLF
+
+SEGMEAS:
+	LD	HL,0
+	LD	(ACC32),HL
+	LD	(ACC32+2),HL
+	LD	HL,(WINDOW)
+	LD	(REMAIN),HL
+SGML:
+	LD	HL,(REMAIN)
+	LD	A,H
+	OR	L
+	RET	Z
+	LD	DE,(SEG)
+	OR	A
+	SBC	HL,DE		; HL = REMAIN-SEG, C if REMAIN<SEG
+	JR	NC,SGM1
+	LD	HL,(REMAIN)	; this segment = REMAIN
+	LD	DE,0
+	LD	(REMAIN),DE
+	JR	SGM2
+SGM1:
+	LD	(REMAIN),HL	; REMAIN -= SEG
+	LD	HL,(SEG)	; this segment = SEG
+SGM2:
+	LD	(VREPS),HL
+	CALL	MEASURE16
+	LD	DE,(ACC32)
+	ADD	HL,DE
+	LD	(ACC32),HL
+	JR	NC,SGML
+	LD	HL,(ACC32+2)
+	INC	HL
+	LD	(ACC32+2),HL
+	JR	SGML
+
+; MEASURE16: HL = ticks for (VREPS) calls of (BLKPTR),
+; with DE pushed around each call - the block itself
+; may write DE:HL (MULUW does), which used to destroy
+; the loop counter and hang the MULUW shapes.
+; operands set first (also in the empty pass, so the
+; setup cost cancels). 16-bit timer, no wrap inside a
+; segment by construction.
+MEASURE16:
+	DI
+	CALL	RDTIM
+	LD	(T0),BC
+	CALL	SETOPS
+	LD	DE,(VREPS)
+M16L:
+	PUSH	DE
+	CALL	DOCALL
+	POP	DE
+	DEC	DE
+	LD	A,D
+	OR	E
+	JR	NZ,M16L
+	CALL	RDTIM
+	EI
+	LD	HL,(T0)
+	EX	DE,HL
+	LD	H,B
+	LD	L,C
+	OR	A
+	SBC	HL,DE
+	RET
+
+DOCALL:
+	PUSH	HL
+	LD	HL,(BLKPTR)
+	EX	(SP),HL
+	RET
+
+; SETOPS: operands for the current CODE2.
+SETOPS:
+	LD	A,(CODE2)
+	CP	0C1H
+	JR	NZ,SO3
+	LD	A,012H
+	LD	B,034H
+	RET
+SO3:
+	LD	HL,00123H
+	LD	BC,00456H
+	RET
+
+EMPTYB:
+	RET
+
+RDTIM:
+	IN	A,(TIML)
+	LD	C,A
+	IN	A,(TIMH)
+	LD	B,A
+	IN	A,(TIML)
+	CP	C
+	JR	NZ,RDTIM
+	RET
+
+; MUL32X16: DVD32 = DVD32 x HL (32-bit truncated).
+
+MUL32X16:
+	LD	(MULT),HL
+	LD	HL,DVD32
+	LD	DE,MC32
+	LD	BC,4
+	LDIR
+	LD	HL,DVD32
+	LD	B,4
+	XOR	A
+M32Z:
+	LD	(HL),A
+	INC	HL
+	DJNZ	M32Z
+	LD	B,16
+M32L:
+	LD	HL,(MULT)
+	SRL	H
+	RR	L
+	LD	(MULT),HL
+	JR	NC,M32S
+	PUSH	BC
+	LD	HL,DVD32
+	LD	DE,MC32
+	LD	B,4
+	OR	A
+M32A:
+	LD	A,(DE)
+	ADC	A,(HL)
+	LD	(HL),A
+	INC	DE
+	INC	HL
+	DJNZ	M32A
+	POP	BC
+M32S:
+	LD	IX,MC32
+	SLA	(IX+0)
+	RL	(IX+1)
+	RL	(IX+2)
+	RL	(IX+3)
+	DJNZ	M32L
+	RET
+
+; DIVMOD32: DVD32 = DVD32 / DE, HL = remainder.
+
+DIVMOD32:
+	LD	HL,0
+	LD	B,32
+	LD	IX,DVD32
+DVLP:
+	SLA	(IX+0)
+	RL	(IX+1)
+	RL	(IX+2)
+	RL	(IX+3)
+	RL	L
+	RL	H
+	JR	C,DVSUB
+	LD	A,H
+	CP	D
+	JR	C,DVNEXT
+	JR	NZ,DVSUB
+	LD	A,L
+	CP	E
+	JR	C,DVNEXT
+DVSUB:
+	LD	A,L
+	SUB	E
+	LD	L,A
+	LD	A,H
+	SBC	A,D
+	LD	H,A
+	SET	0,(IX+0)
+DVNEXT:
+	DJNZ	DVLP
+	RET
+
+;---------------------------------------------------------------
+; LDDVD16: load DVD32 from the 16-bit variable at HL.
+
+LDDVD16:
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	LD	(DVD32),DE
+	XOR	A
+	LD	(DVD32+2),A
+	LD	(DVD32+3),A
+	RET
+
+PRSTR:
+	LD	C,09H
+	JP	BDOS
+PRCRLF:
+	LD	DE,MSGCRLF
+	LD	C,09H
+	JP	BDOS
+PRCH:
+	LD	C,02H
+	JP	BDOS
+
+; PRHEX16: print HL as 4 hex digits.
+; HL is saved and restored around the first byte:
+; MSX-DOS BDOS console output clobbers HL, and an
+; earlier version of this routine lost the low byte
+; of every printed word on real hardware for that
+; reason (the 2026-12-01 capture). The measurement
+; code is unchanged; only this print routine and
+; PRHEX8's call shape differ from that capture's
+; build.
+PRHEX16:
+	PUSH	HL
+	LD	A,H
+	CALL	PRHEX8
+	POP	HL
+	LD	A,L
+	CALL	PRHEX8
+	RET
+PRHEX8:
+	PUSH	AF
+	SRL	A
+	SRL	A
+	SRL	A
+	SRL	A
+	CALL	PRNIB
+	POP	AF
+	AND	0FH
+PRNIB:
+	ADD	A,'0'
+	CP	'9'+1
+	JR	C,PRNOK
+	ADD	A,7
+PRNOK:
+	LD	E,A
+	LD	C,02H
+	JP	BDOS
+
+; PRDEC32: print DVD32 as unsigned decimal.
+
+PRDEC32:
+	LD	B,0
+PDC1:
+	LD	DE,10
+	PUSH	BC
+	CALL	DIVMOD32
+	POP	BC
+	LD	A,L
+	ADD	A,'0'
+	PUSH	AF
+	INC	B
+	LD	HL,DVD32
+	LD	A,(HL)
+	INC	HL
+	OR	(HL)
+	INC	HL
+	OR	(HL)
+	INC	HL
+	OR	(HL)
+	JR	NZ,PDC1
+PDC2:
+	POP	AF
+	LD	E,A
+	LD	C,02H
+	PUSH	BC
+	CALL	BDOS
+	POP	BC
+	DJNZ	PDC2
+	RET
+
+; PRFIX1: print DVD32 (value x 10) with one decimal.
+
+;---------------------------------------------------------------
+MSGHDR:
+	DB	'ZBTIM11',13,10,'$'
+MSGFTR:
+	DB	'END',13,10,'$'
+MSGCRLF:
+	DB	13,10,'$'
+MSHP:
+	DB	'SHP $'
+NMMULUB:
+	DB	'MULUB$'
+NMMULUW:
+	DB	'MULUW$'
+MC:
+	DB	' C$'
+MW:
+	DB	' W$'
+MD:
+	DB	' D=$'
+MT:
+	DB	' T=$'
+CODE2:
+	DB	0
+COPIES:
+	DB	0
+WINDOW:
+	DW	0
+SEG:
+	DW	0
+REMAIN:
+	DW	0
+LASTSEG:
+	DW	0
+ACCSEG:
+	DW	0
+VREPS:
+	DW	0
+TMPW:
+	DW	0
+BLKPTR:
+	DW	0
+NMPTR:
+	DW	0
+ACC32:
+	DS	4
+DTGT:
+	DS	4
+DELTA32:
+	DS	4
+SHCNT:
+	DS	1
+T0:
+	DS	2
+DVD32:
+	DS	4
+MC32:
+	DS	4
+MULT:
+	DS	2
+BLKBUF:
+	DS	132
+STK:
+	DS	256
+
+	END

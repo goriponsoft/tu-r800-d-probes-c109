@@ -1,0 +1,983 @@
+; ZBTMUL2.MAC - R800 MULUW: timing x result, by regime
+; (standalone .COM)
+;
+; Question: for the unofficial MULUW forms, WHERE does
+; the wrong value come from - the prepared data (taken
+; on the fast path) or the CPU's own fallback
+; computation (taken when nothing is prepared)? The
+; internal state cannot be controlled directly, so
+; every trial records TIMING together with the RESULT:
+; timing witnesses which path was taken.
+;
+;   fast timing + wrong result -> prepared-data side
+;   slow timing + wrong result -> self-computation side
+;   slow timing + right result -> self-computation sound
+;
+; For each of the 8 MULUW encodings (official ED C3
+; HL,BC and ED F3 HL,SP; unofficial ED D3 HL,DE and
+; ED E3 HL,HL; mirrors ED CB / DB / EB / FB):
+;   * single shot from a cold state: result DE:HL vs
+;     EXP, the true product computed in software.
+;   * stream: a block of 32 copies timed in an 8192
+;     window (the fast regime shape) and in a 1024
+;     window (the slow regime shape), with the block
+;     result fingerprint (final DE:HL from a fixed
+;     seed) recorded in each context.
+;
+; Timing: turboR system timer (ports E6h/E7h, 1 tick
+; = 3.911 usec = 28.0 cycles), interrupts disabled,
+; empty-loop (bare RET) baseline subtracted at the
+; same window size. Runs on a turboR in R800 mode
+; under MSX-DOS. All output is English ASCII.
+;
+; Output: one line per trial, machine-readable.
+;   SGL <code> HL=xxxx [BC=|DE=|SP=xxxx]
+;       R=xxxxxxxx E=xxxxxxxx M|X
+;     single shot (cold). R = result DE:HL,
+;     E = true product, M = match, X = mismatch.
+;   STM <code> F|S HL=xxxx BC=xxxx DE=xxxx
+;       D=<ticks> T=<cycles x10> SP=xxxx R=xxxxxxxx
+;     32-copy block; F = 8192 window, S = 1024
+;     window. D = tick delta (empty baseline
+;     subtracted), T = cycles per instruction
+;     x10, R = result fingerprint (final DE:HL
+;     of one block call from the seed, taken in
+;     the same context), SP = stack pointer in
+;     effect inside that block call.
+; Some single-shot cases preload the
+; destination register DE with distinctive
+; patterns (A5A5 / 5A5A / FFFF): if a broken
+; form only partially overwrites DE:HL, the
+; surviving bytes should track the preload,
+; not the true product (partial-write test).
+
+	.Z80
+
+BDOS	EQU	0005H
+TIML	EQU	0E6H
+TIMH	EQU	0E7H
+
+	CSEG
+
+START:
+	LD	SP,STK+256
+	LD	DE,MSGHDR
+	CALL	PRSTR
+	XOR	A
+	LD	(VA),A
+	LD	HL,0
+	LD	(VBC),HL
+	LD	(VDE),HL
+	LD	(VHL),HL
+	CALL	FILRET
+	LD	HL,8192
+	LD	(VREPS),HL
+	CALL	MEASURE
+	LD	(EF),HL
+	LD	HL,1024
+	LD	(VREPS),HL
+	CALL	MEASURE
+	LD	(ES),HL
+	LD	HL,SGLTAB
+	LD	(TABP),HL
+	CALL	SGLP
+	LD	HL,STMTAB
+	LD	(TABP),HL
+	CALL	STLP
+	LD	DE,MSGFTR
+	CALL	PRSTR
+	LD	C,00H
+	JP	BDOS
+
+;---------------------------------------------------------------
+; SGLP: single-shot loop over SGLTAB.
+; Record: DW name, DB code2 (ED implied), DB kind,
+; DW BC, DW DE, DW HL. kind: 0=BC 1=DE 2=HL 3=SP
+; (the other operand of the multiply).
+SGLP:
+	LD	HL,(TABP)
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	A,D
+	OR	E
+	RET	Z
+	PUSH	HL
+	PUSH	DE
+	LD	DE,MSGL
+	CALL	PRSTR
+	POP	DE
+	CALL	PRSTR		; DE = name
+	LD	E,' '
+	CALL	PRCH
+	POP	HL
+	LD	A,(HL)
+	LD	(SLOT1),A
+	INC	HL
+	LD	A,(HL)
+	LD	(SKIND),A
+	INC	HL
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	(SBC),DE
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	(SDE),DE
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	(SHL),DE
+	LD	(TABP),HL
+	LD	DE,MIHL
+	CALL	PRSTR
+	LD	HL,(SHL)
+	CALL	PRHEX16
+	LD	HL,(SHL)
+	LD	(OPA),HL
+	LD	A,(SKIND)
+	CP	1
+	JR	Z,SGDE
+	CP	2
+	JR	Z,SGDE2
+	CP	3
+	JR	Z,SGX
+	LD	DE,MIBC
+	CALL	PRSTR
+	LD	HL,(SBC)
+	CALL	PRHEX16
+	LD	HL,(SBC)
+	LD	(OPB),HL
+	JR	SGX
+SGDE2:
+	LD	DE,MIDE
+	CALL	PRSTR
+	LD	HL,(SDE)
+	CALL	PRHEX16
+	JR	SGX
+SGDE:
+	LD	DE,MIDE
+	CALL	PRSTR
+	LD	HL,(SDE)
+	CALL	PRHEX16
+	LD	HL,(SDE)
+	LD	(OPB),HL
+SGX:
+	LD	A,(SKIND)
+	CP	2
+	JR	NZ,SGX2
+	LD	HL,(SHL)
+	LD	(OPB),HL
+SGX2:
+	CALL	EXEC1
+	LD	A,(SKIND)
+	CP	3
+	JR	NZ,SGNSP
+	LD	HL,(SPSV)
+	DEC	HL
+	DEC	HL		; CALL SLOT pushed 2 bytes
+	LD	(OPB),HL
+	LD	DE,MISP
+	CALL	PRSTR
+	LD	HL,(OPB)
+	CALL	PRHEX16
+SGNSP:
+	CALL	MUL1616
+	LD	DE,MIAR
+	CALL	PRSTR
+	LD	HL,(RESDE)
+	CALL	PRHEX16
+	LD	HL,(RESHL)
+	CALL	PRHEX16
+	LD	DE,MIEXP
+	CALL	PRSTR
+	LD	HL,(EXP32+2)
+	CALL	PRHEX16
+	LD	HL,(EXP32)
+	CALL	PRHEX16
+	XOR	A
+	LD	(DIFF),A
+	LD	HL,(RESHL)
+	LD	DE,(EXP32)
+	OR	A
+	SBC	HL,DE
+	JR	Z,SGC1
+	LD	A,1
+	LD	(DIFF),A
+SGC1:
+	LD	HL,(RESDE)
+	LD	DE,(EXP32+2)
+	OR	A
+	SBC	HL,DE
+	JR	Z,SGC2
+	LD	A,1
+	LD	(DIFF),A
+SGC2:
+	LD	E,' '
+	CALL	PRCH
+	LD	A,(DIFF)
+	OR	A
+	JR	Z,SGM
+	LD	DE,MDIF
+	JR	SGV
+SGM:
+	LD	DE,MMAT
+SGV:
+	CALL	PRSTR
+	CALL	PRCRLF
+	JP	SGLP
+
+; EXEC1: run the patched instruction once with the
+; stashed operands; capture DE:HL and the SP in
+; effect during the instruction (SPSV - 2).
+EXEC1:
+	LD	BC,(SBC)
+	LD	DE,(SDE)
+	LD	HL,(SHL)
+	LD	(SPSV),SP
+	CALL	SLOT
+	LD	(RESDE),DE
+	LD	(RESHL),HL
+	RET
+SLOT:
+	DB	0EDH
+SLOT1:
+	DB	0C3H
+	RET
+
+; MUL1616: (OPA) x (OPB) -> (EXP32), software
+; 16 x 16 -> 32, the true product for EXP.
+MUL1616:
+	LD	HL,(OPA)
+	LD	(MC16),HL
+	XOR	A
+	LD	(MC16+2),A
+	LD	(MC16+3),A
+	LD	HL,0
+	LD	(EXP32),HL
+	LD	(EXP32+2),HL
+	LD	HL,(OPB)
+	LD	(MT16),HL
+	LD	B,16
+M6LP:
+	LD	HL,(MT16)
+	SRL	H
+	RR	L
+	LD	(MT16),HL
+	JR	NC,M6SK
+	LD	HL,(EXP32)
+	LD	DE,(MC16)
+	ADD	HL,DE
+	LD	(EXP32),HL
+	LD	HL,(EXP32+2)
+	LD	DE,(MC16+2)
+	ADC	HL,DE
+	LD	(EXP32+2),HL
+M6SK:
+	LD	HL,(MC16)
+	ADD	HL,HL
+	LD	(MC16),HL
+	LD	HL,(MC16+2)
+	ADC	HL,HL
+	LD	(MC16+2),HL
+	DJNZ	M6LP
+	RET
+
+;---------------------------------------------------------------
+; STLP: stream loop over STMTAB.
+; Record: DW name, DB code1, code2, DW BC, DW DE, DW HL.
+STLP:
+	LD	HL,(TABP)
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	A,D
+	OR	E
+	RET	Z
+	LD	(NMPTR),DE
+	LD	A,(HL)
+	LD	(VCODE),A
+	INC	HL
+	LD	A,(HL)
+	LD	(VCODE+1),A
+	INC	HL
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	(VBC),DE
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	(VDE),DE
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	(VHL),DE
+	LD	(TABP),HL
+	XOR	A
+	LD	(VA),A
+	CALL	FILLT
+	LD	HL,8192
+	LD	(VREPS),HL
+	CALL	MEASURE
+	LD	(TF),HL
+	CALL	VALRUN2
+	LD	HL,(VRESDE)
+	LD	(VFDE),HL
+	LD	HL,(VRESHL)
+	LD	(VFHL),HL
+	LD	HL,(TF)
+	LD	DE,(EF)
+	OR	A
+	SBC	HL,DE
+	LD	(DELTA),HL
+	LD	DE,MSTM
+	CALL	PRSTR
+	LD	DE,(NMPTR)
+	CALL	PRSTR
+	LD	DE,MF
+	CALL	PRSTR
+	CALL	PRSEED
+	LD	DE,MD
+	CALL	PRSTR
+	LD	HL,DELTA
+	CALL	LDDVD16
+	CALL	PRDEC32
+	LD	DE,MT
+	CALL	PRSTR
+	LD	HL,(DELTA)
+	LD	A,18
+	LD	(SHCNT),A
+	CALL	CALCPER2
+	CALL	PRDEC32
+	CALL	PRSPV
+	LD	DE,MR
+	CALL	PRSTR
+	LD	HL,(VFDE)
+	CALL	PRHEX16
+	LD	HL,(VFHL)
+	CALL	PRHEX16
+	CALL	PRCRLF
+	LD	HL,1024
+	LD	(VREPS),HL
+	CALL	MEASURE
+	LD	(TS),HL
+	CALL	VALRUN2
+	LD	HL,(VRESDE)
+	LD	(VSDE),HL
+	LD	HL,(VRESHL)
+	LD	(VSHL),HL
+	LD	HL,(TS)
+	LD	DE,(ES)
+	OR	A
+	SBC	HL,DE
+	LD	(DELTA),HL
+	LD	DE,MSTM
+	CALL	PRSTR
+	LD	DE,(NMPTR)
+	CALL	PRSTR
+	LD	DE,MSL
+	CALL	PRSTR
+	CALL	PRSEED
+	LD	DE,MD
+	CALL	PRSTR
+	LD	HL,DELTA
+	CALL	LDDVD16
+	CALL	PRDEC32
+	LD	DE,MT
+	CALL	PRSTR
+	LD	HL,(DELTA)
+	LD	A,15
+	LD	(SHCNT),A
+	CALL	CALCPER2
+	CALL	PRDEC32
+	CALL	PRSPV
+	LD	DE,MR
+	CALL	PRSTR
+	LD	HL,(VSDE)
+	CALL	PRHEX16
+	LD	HL,(VSHL)
+	CALL	PRHEX16
+	CALL	PRCRLF
+	JP	STLP
+
+; PRSEED: print ' HL=xxxx BC=xxxx DE=xxxx' (seed).
+PRSEED:
+	LD	DE,MIHL2
+	CALL	PRSTR
+	LD	HL,(VHL)
+	CALL	PRHEX16
+	LD	DE,MIBC
+	CALL	PRSTR
+	LD	HL,(VBC)
+	CALL	PRHEX16
+	LD	DE,MIDE
+	CALL	PRSTR
+	LD	HL,(VDE)
+	CALL	PRHEX16
+	RET
+
+; PRSPV: print ' SP=xxxx', the SP in effect inside
+; the fingerprint block call ((VSP) - 2).
+PRSPV:
+	LD	DE,MISP
+	CALL	PRSTR
+	LD	HL,(VSP)
+	DEC	HL
+	DEC	HL
+	CALL	PRHEX16
+	RET
+
+; VALRUN2: one block call from the seed operands,
+; capturing the final DE:HL (the fingerprint).
+VALRUN2:
+	DI
+	LD	(VSP),SP
+	LD	BC,(VBC)
+	LD	DE,(VDE)
+	LD	HL,(VHL)
+	LD	A,(VA)
+	CALL	DOCALL
+	LD	(VRESDE),DE
+	LD	(VRESHL),HL
+	EI
+	RET
+
+; CALCPER2: HL = tick delta; cycles/instr x 10 into
+; DVD32 as delta x 280 >> (SHCNT). SHCNT is 18 for
+; the 8192 window (262144 instrs), 15 for 1024.
+CALCPER2:
+	LD	(DVD32),HL
+	LD	HL,0
+	LD	(DVD32+2),HL
+	LD	HL,280
+	CALL	MUL32X16
+	LD	A,(SHCNT)
+	LD	B,A
+CP2SH:
+	LD	HL,(DVD32+2)
+	SRL	H
+	RR	L
+	LD	(DVD32+2),HL
+	LD	HL,(DVD32)
+	RR	H
+	RR	L
+	LD	(DVD32),HL
+	DJNZ	CP2SH
+	RET
+
+;---------------------------------------------------------------
+; FILLT: fill BLOCK with 32 copies of (VCODE), then RET.
+; FILRET: BLOCK becomes a bare RET (empty baseline).
+FILLT:
+	LD	HL,BLOCK
+	LD	B,32
+FT1:
+	LD	A,(VCODE)
+	LD	(HL),A
+	INC	HL
+	LD	A,(VCODE+1)
+	LD	(HL),A
+	INC	HL
+	DJNZ	FT1
+	LD	(HL),0C9H
+	RET
+FILRET:
+	LD	HL,BLOCK
+	LD	(HL),0C9H
+	RET
+
+; DOCALL: call BLOCK, preserving all registers.
+DOCALL:
+	PUSH	HL
+	LD	HL,BLOCK
+	EX	(SP),HL
+	RET
+
+; MEASURE: run BLOCK (VREPS) times with the stashed
+; operands. Returns HL = timer tick delta.
+MEASURE:
+	DI
+	CALL	RDTIM
+	LD	(T0),BC
+	LD	BC,(VBC)
+	LD	DE,(VDE)
+	LD	HL,(VHL)
+	LD	A,(VA)
+	EXX
+	LD	DE,(VREPS)
+	EXX
+MLP:
+	CALL	DOCALL
+	EXX
+	DEC	DE
+	LD	A,D
+	OR	E
+	EXX
+	JR	Z,MDONE
+	LD	A,(VA)
+	JR	MLP
+MDONE:
+	CALL	RDTIM
+	EI
+	LD	HL,(T0)
+	EX	DE,HL
+	LD	H,B
+	LD	L,C
+	OR	A
+	SBC	HL,DE
+	RET
+
+; RDTIM: 16-bit system timer into BC, rollover-safe.
+RDTIM:
+	IN	A,(TIML)
+	LD	C,A
+	IN	A,(TIMH)
+	LD	B,A
+	IN	A,(TIML)
+	CP	C
+	JR	NZ,RDTIM
+	RET
+
+; MUL32X16: DVD32 = DVD32 x HL (32-bit truncated).
+MUL32X16:
+	LD	(MULT),HL
+	LD	HL,DVD32
+	LD	DE,MC32
+	LD	BC,4
+	LDIR
+	LD	HL,DVD32
+	LD	B,4
+	XOR	A
+M32Z:
+	LD	(HL),A
+	INC	HL
+	DJNZ	M32Z
+	LD	B,16
+M32L:
+	LD	HL,(MULT)
+	SRL	H
+	RR	L
+	LD	(MULT),HL
+	JR	NC,M32S
+	PUSH	BC
+	LD	HL,DVD32
+	LD	DE,MC32
+	LD	B,4
+	OR	A
+M32A:
+	LD	A,(DE)
+	ADC	A,(HL)
+	LD	(HL),A
+	INC	DE
+	INC	HL
+	DJNZ	M32A
+	POP	BC
+M32S:
+	LD	IX,MC32
+	SLA	(IX+0)
+	RL	(IX+1)
+	RL	(IX+2)
+	RL	(IX+3)
+	DJNZ	M32L
+	RET
+
+; DIVMOD32: DVD32 = DVD32 / DE, HL = remainder.
+DIVMOD32:
+	LD	HL,0
+	LD	B,32
+	LD	IX,DVD32
+DVLP:
+	SLA	(IX+0)
+	RL	(IX+1)
+	RL	(IX+2)
+	RL	(IX+3)
+	RL	L
+	RL	H
+	JR	C,DVSUB
+	LD	A,H
+	CP	D
+	JR	C,DVNEXT
+	JR	NZ,DVSUB
+	LD	A,L
+	CP	E
+	JR	C,DVNEXT
+DVSUB:
+	LD	A,L
+	SUB	E
+	LD	L,A
+	LD	A,H
+	SBC	A,D
+	LD	H,A
+	SET	0,(IX+0)
+DVNEXT:
+	DJNZ	DVLP
+	RET
+
+;---------------------------------------------------------------
+; LDDVD16: load DVD32 from the 16-bit variable at HL.
+LDDVD16:
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	LD	(DVD32),DE
+	XOR	A
+	LD	(DVD32+2),A
+	LD	(DVD32+3),A
+	RET
+
+PRSTR:
+	LD	C,09H
+	JP	BDOS
+PRCRLF:
+	LD	DE,MSGCRLF
+	LD	C,09H
+	JP	BDOS
+PRCH:
+	LD	C,02H
+	JP	BDOS
+
+; PRHEX16: print HL as 4 hex digits.
+; HL is saved and restored around the first byte:
+; MSX-DOS BDOS console output clobbers HL, and an
+; earlier version of this routine lost the low byte
+; of every printed word on real hardware for that
+; reason (the 2026-12-01 capture). The measurement
+; code is unchanged; only this print routine and
+; PRHEX8's call shape differ from that capture's
+; build.
+PRHEX16:
+	PUSH	HL
+	LD	A,H
+	CALL	PRHEX8
+	POP	HL
+	LD	A,L
+	CALL	PRHEX8
+	RET
+PRHEX8:
+	PUSH	AF
+	SRL	A
+	SRL	A
+	SRL	A
+	SRL	A
+	CALL	PRNIB
+	POP	AF
+	AND	0FH
+PRNIB:
+	ADD	A,'0'
+	CP	'9'+1
+	JR	C,PRNOK
+	ADD	A,7
+PRNOK:
+	LD	E,A
+	LD	C,02H
+	JP	BDOS
+
+; PRDEC32: print DVD32 as unsigned decimal.
+PRDEC32:
+	LD	B,0
+PDC1:
+	LD	DE,10
+	PUSH	BC
+	CALL	DIVMOD32
+	POP	BC
+	LD	A,L
+	ADD	A,'0'
+	PUSH	AF
+	INC	B
+	LD	HL,DVD32
+	LD	A,(HL)
+	INC	HL
+	OR	(HL)
+	INC	HL
+	OR	(HL)
+	INC	HL
+	OR	(HL)
+	JR	NZ,PDC1
+PDC2:
+	POP	AF
+	LD	E,A
+	LD	C,02H
+	PUSH	BC
+	CALL	BDOS
+	POP	BC
+	DJNZ	PDC2
+	RET
+
+; PRFIX1: print DVD32 (value x 10) with one decimal.
+PRFIX1:
+	LD	DE,10
+	CALL	DIVMOD32
+	LD	A,L
+	LD	(FRAC),A
+	CALL	PRDEC32
+	LD	E,'.'
+	LD	C,02H
+	CALL	BDOS
+	LD	A,(FRAC)
+	ADD	A,'0'
+	LD	E,A
+	LD	C,02H
+	JP	BDOS
+
+;---------------------------------------------------------------
+MSGHDR:
+	DB	'ZBTMUL2',13,10,'$'
+MSGFTR:
+	DB	'END',13,10,'$'
+MSGCRLF:
+	DB	13,10,'$'
+MSGL:
+	DB	'SGL $'
+MSTM:
+	DB	'STM $'
+MF:
+	DB	' F$'
+MSL:
+	DB	' S$'
+MD:
+	DB	' D=$'
+MT:
+	DB	' T=$'
+MR:
+	DB	' R=$'
+MIHL:
+	DB	'HL=$'
+MIHL2:
+	DB	' HL=$'
+MIBC:
+	DB	' BC=$'
+MIDE:
+	DB	' DE=$'
+MISP:
+	DB	' SP=$'
+MIAR:
+	DB	' R=$'
+MIEXP:
+	DB	' E=$'
+MMAT:
+	DB	'M$'
+MDIF:
+	DB	'X$'
+NSC3:
+	DB	'EDC3$'
+NSF3:
+	DB	'EDF3$'
+NSD3:
+	DB	'EDD3$'
+NSE3:
+	DB	'EDE3$'
+NSCB:
+	DB	'EDCB$'
+NSDB:
+	DB	'EDDB$'
+NSEB:
+	DB	'EDEB$'
+NSFB:
+	DB	'EDFB$'
+
+;---------------------------------------------------------------
+TABP:
+	DS	2
+SKIND:
+	DS	1
+DIFF:
+	DS	1
+SHCNT:
+	DS	1
+FRAC:
+	DS	1
+SBC:
+	DS	2
+SDE:
+	DS	2
+SHL:
+	DS	2
+SPSV:
+	DS	2
+RESDE:
+	DS	2
+RESHL:
+	DS	2
+OPA:
+	DS	2
+OPB:
+	DS	2
+EXP32:
+	DS	4
+MC16:
+	DS	4
+MT16:
+	DS	2
+VCODE:
+	DS	2
+VBC:
+	DS	2
+VDE:
+	DS	2
+VHL:
+	DS	2
+VA:
+	DS	1
+VREPS:
+	DS	2
+T0:
+	DS	2
+EF:
+	DS	2
+ES:
+	DS	2
+TF:
+	DS	2
+TS:
+	DS	2
+VRESDE:
+	DS	2
+VRESHL:
+	DS	2
+VFDE:
+	DS	2
+VFHL:
+	DS	2
+VSDE:
+	DS	2
+VSHL:
+	DS	2
+DVD32:
+	DS	4
+MC32:
+	DS	4
+MULT:
+	DS	2
+NMPTR:
+	DS	2
+VSP:
+	DS	2
+DELTA:
+	DS	2
+BLOCK:
+	DS	32*2+1
+STK:
+	DS	256
+
+;---------------------------------------------------------------
+; Single-shot table: DW name, DB code2, DB kind,
+; DW BC, DW DE, DW HL.  kind 0=BC 1=DE 2=HL 3=SP.
+SGLTAB:
+	DW	NSC3
+	DB	0C3H,0
+	DW	00456H,00000H,00123H
+	DW	NSC3
+	DB	0C3H,0
+	DW	0FFFFH,00000H,00000H
+	DW	NSC3
+	DB	0C3H,0
+	DW	00100H,00000H,00100H
+	DW	NSC3
+	DB	0C3H,0
+	DW	00456H,0A5A5H,00123H
+	DW	NSF3
+	DB	0F3H,3
+	DW	00000H,00000H,00003H
+	DW	NSF3
+	DB	0F3H,3
+	DW	00000H,00000H,00100H
+	DW	NSF3
+	DB	0F3H,3
+	DW	00000H,00000H,00000H
+	DW	NSF3
+	DB	0F3H,3
+	DW	00000H,0A5A5H,00003H
+	DW	NSD3
+	DB	0D3H,1
+	DW	00000H,00567H,00234H
+	DW	NSD3
+	DB	0D3H,1
+	DW	00000H,00000H,01234H
+	DW	NSD3
+	DB	0D3H,1
+	DW	00000H,05678H,00000H
+	DW	NSD3
+	DB	0D3H,1
+	DW	00000H,0A5A5H,05A5AH
+	DW	NSE3
+	DB	0E3H,2
+	DW	00000H,00000H,00345H
+	DW	NSE3
+	DB	0E3H,2
+	DW	00000H,00000H,00100H
+	DW	NSE3
+	DB	0E3H,2
+	DW	00000H,00000H,00000H
+	DW	NSE3
+	DB	0E3H,2
+	DW	00000H,00000H,0FF00H
+	DW	NSE3
+	DB	0E3H,2
+	DW	00000H,0A5A5H,00345H
+	DW	NSE3
+	DB	0E3H,2
+	DW	00000H,05A5AH,00345H
+	DW	NSE3
+	DB	0E3H,2
+	DW	00000H,0FFFFH,00345H
+	DW	NSCB
+	DB	0CBH,0
+	DW	00313H,00000H,00211H
+	DW	NSDB
+	DB	0DBH,1
+	DW	00000H,00523H,00421H
+	DW	NSEB
+	DB	0EBH,2
+	DW	00000H,00000H,00611H
+	DW	NSEB
+	DB	0EBH,2
+	DW	00000H,00000H,00100H
+	DW	NSEB
+	DB	0EBH,2
+	DW	00000H,0A5A5H,00611H
+	DW	NSFB
+	DB	0FBH,3
+	DW	00000H,00000H,00211H
+	DW	0
+
+;---------------------------------------------------------------
+; Stream table: DW name, DB code1, code2,
+; DW BC, DW DE, DW HL (seed operands).
+STMTAB:
+	DW	NSC3
+	DB	0EDH,0C3H ;STM
+	DW	00456H,00000H,00123H
+	DW	NSF3
+	DB	0EDH,0F3H ;STM
+	DW	00000H,00000H,00003H
+	DW	NSD3
+	DB	0EDH,0D3H ;STM
+	DW	00000H,00567H,00234H
+	DW	NSE3
+	DB	0EDH,0E3H ;STM
+	DW	00000H,00000H,00345H
+	DW	NSCB
+	DB	0EDH,0CBH ;STM
+	DW	00313H,00000H,00211H
+	DW	NSDB
+	DB	0EDH,0DBH ;STM
+	DW	00000H,00523H,00421H
+	DW	NSEB
+	DB	0EDH,0EBH ;STM
+	DW	00000H,00000H,00611H
+	DW	NSFB
+	DB	0EDH,0FBH ;STM
+	DW	00000H,00000H,00211H
+	DW	0
+
+	END

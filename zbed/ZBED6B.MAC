@@ -1,0 +1,340 @@
+;===============================================================
+; ZBED6B - ED 6B (LD HL,(nn) alternate form) executed
+; FROM ROM: capture probe as a 16KB ROM image.
+;
+; Background: ED 6B's result depends on the execution
+; environment. From RAM on FS-A1ST (ZBED) every case
+; gave HL=6B6BH. HRA!'s notes: FS-A1GT RAM gave
+; HL=EB6BH, and in ROM execution H appeared as EDH;
+; Grauw's analysis reads H=6BH. The reference cannot
+; be fixed, which is why HRA! is dropping ED 6B from
+; the R800 suite. This probe pins the ROM-execution
+; values on FS-A1ST for the record.
+;
+; The ED 6B instruction bytes themselves sit in ROM
+; (page 1), so the fetch is a ROM fetch. Cases:
+;   G1 ED 6B, HL in 0000, nn -> word 1234H in ROM
+;   G2 ED 6B, HL in FFFF, nn -> word 1234H in ROM
+;   G3 ED 6B, HL in 0000, nn -> word 5678H in RAM
+;   G4 ED 6B, HL in 9ABC, nn -> word 5678H in RAM
+;   G5 ED 63 (legit) control, nn -> ROM word
+;   G6 ED 63 (legit) control, nn -> RAM word
+;   G7 ED 6B executed from RAM (stub copied to E010H),
+;      nn -> RAM word: the RAM-execution reference
+;      on the same screen
+; G1 and G3 also print the resulting AF/BC/DE.
+;
+; Output: printed on SCREEN 0 with BIOS CHPUT, all
+; results fit one screen (11 lines), then the probe
+; idles in an EI/HALT loop. Take a photo, then reset.
+; No return to BASIC is attempted.
+;
+; ROM form: 16KB image, header at 4000H, INIT entry.
+; Load into the Nise2 RAM cartridge (or equivalent)
+; and reset / power on with it inserted.
+;
+; CPU mode: a cartridge INIT is called in Z80 mode
+; even on a turbo R, so INIT switches to R800 with
+; CHGCPU 81H (the cpu_test R800 suite's own call)
+; before running the cases, and prints the mode it
+; set on the second screen line. Without this the
+; probe would measure the Z80's plain LD HL,(nn).
+;===============================================================
+CHPUT	EQU	00A2H
+INITXT	EQU	006CH
+CHGCPU	EQU	0180H
+MSXVER	EQU	002DH
+LINL40	EQU	0F3AEH
+LINLEN	EQU	0F3B0H
+RAMWORD	EQU	0E000H
+RAMSTUB	EQU	0E010H
+RAMCALL	EQU	0E020H
+
+	.Z80
+	ASEG
+	ORG	4000H
+	DB	'A','B'
+	DW	INIT
+	DW	0
+	DW	0
+	DW	0
+	DS	6,0
+
+INIT:
+	LD	SP,0F000H
+	LD	A,40
+	LD	(LINL40),A
+	LD	(LINLEN),A
+; Initialize the text screen through the BIOS instead
+; of only clearing it: at INIT time the VDP mode and
+; scroll registers still hold boot state, and printing
+; on that assumption showed the text rotated sideways
+; (each line's head wrapped to the right edge) in the
+; capture run. INITXT sets the text mode from the work
+; area and clears the screen.
+	CALL	INITXT
+; A cartridge INIT runs in Z80 mode even on a turbo R
+; (the boot sequence never switches). ED 6B measured
+; like this would be the Z80's plain LD HL,(nn), so
+; switch to R800 first - the same CHGCPU 81H call the
+; cpu_test R800 suite uses. On a non-turboR machine
+; the probe still runs, in Z80 mode, and says so.
+	LD	HL,STRCPUZ
+	LD	(CPUPTR),HL
+	LD	A,(MSXVER)
+	CP	3
+	JR	C,CPUDONE
+	LD	A,081H
+	CALL	CHGCPU
+	LD	HL,STRCPU8
+	LD	(CPUPTR),HL
+CPUDONE:
+; RAM word and the RAM call trampoline
+	LD	HL,05678H
+	LD	(RAMWORD),HL
+	LD	A,0CDH
+	LD	(RAMCALL),A
+	LD	A,0C9H
+	LD	(RAMCALL+3),A
+; RAM-execution stub for G7 (copy of STUBRAM)
+	LD	HL,STUBRAM
+	LD	DE,RAMSTUB
+	LD	BC,8
+	LDIR
+; header
+	LD	HL,STRHDR
+	CALL	PUTS
+	CALL	PUTNL
+	LD	HL,(CPUPTR)
+	CALL	PUTS
+	CALL	PUTNL
+; cases (table-driven)
+	LD	HL,CASET
+	LD	(TP),HL
+	LD	B,7
+CASELP:
+	PUSH	BC
+	CALL	DOCASE
+	POP	BC
+	DJNZ	CASELP
+	LD	HL,STRFTR
+	CALL	PUTS
+IDLE:
+	EI
+	HALT
+	JR	IDLE
+
+;---------------------------------------------------------------
+; DOCASE: run one case record at (TP), 9 bytes:
+; DW strA, DW strB, DW initHL, DW stub, DB extra.
+; Prints: strA <init hex> strB <result hex> [NL],
+; and if extra=1 a second line with AF/BC/DE.
+DOCASE:
+	LD	HL,(TP)
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	(CSA),DE
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	(CSB),DE
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	(CINIT),DE
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	(CSTUB),DE
+	LD	A,(HL)
+	LD	(CEXTRA),A
+	INC	HL
+	LD	(TP),HL
+; patch the RAM trampoline's CALL target
+	LD	HL,(CSTUB)
+	LD	(RAMCALL+1),HL
+; label + initial HL
+	LD	HL,(CSA)
+	CALL	PUTS
+	LD	HL,(CINIT)
+	PUSH	HL
+	CALL	PUTH16
+	POP	HL
+; execute (HL = initial value)
+	CALL	RAMCALL
+	LD	(CRES),HL
+	PUSH	AF
+	POP	HL
+	LD	(CRESAF),HL
+	LD	(CRESBC),BC
+	LD	(CRESDE),DE
+; result
+	LD	HL,(CSB)
+	CALL	PUTS
+	LD	HL,(CRES)
+	CALL	PUTH16
+	CALL	PUTNL
+	LD	A,(CEXTRA)
+	OR	A
+	RET	Z
+	LD	HL,STREX
+	CALL	PUTS
+	LD	HL,(CRESAF)
+	CALL	PUTH16
+	LD	HL,STREXB
+	CALL	PUTS
+	LD	HL,(CRESBC)
+	CALL	PUTH16
+	LD	HL,STREXC
+	CALL	PUTS
+	LD	HL,(CRESDE)
+	CALL	PUTH16
+	CALL	PUTNL
+	RET
+
+;---------------------------------------------------------------
+; PUTS: print the 0-terminated string at HL via CHPUT.
+; PUTH16: print HL as four hex digits.
+; PUTNL: print CR LF. All preserve HL except PUTH16,
+; which preserves its input by contract of the caller
+; (callers PUSH/POP around it where HL matters).
+PUTS:
+	LD	A,(HL)
+	OR	A
+	RET	Z
+	PUSH	HL
+	CALL	CHPUT
+	POP	HL
+	INC	HL
+	JR	PUTS
+PUTNL:
+	LD	A,13
+	CALL	CHPUT
+	LD	A,10
+	JP	CHPUT
+PUTH16:
+	PUSH	HL
+	LD	A,H
+	CALL	PUTH8
+	POP	HL
+	LD	A,L
+PUTH8:
+	PUSH	AF
+	RRCA
+	RRCA
+	RRCA
+	RRCA
+	CALL	PUTNIB
+	POP	AF
+PUTNIB:
+	AND	0FH
+	CP	10
+	JR	C,PN1
+	ADD	A,7
+PN1:
+	ADD	A,'0'
+	JP	CHPUT
+
+;---------------------------------------------------------------
+; Instruction stubs. The ED 6B / ED 63 bytes are the
+; ROM fetch targets. RET padding follows in case the
+; form decodes longer than expected.
+STUBROM:
+	DB	0EDH,06BH
+	DW	ROMWORD
+	DB	0C9H,0C9H,0C9H,0C9H
+STUBRAM:
+	DB	0EDH,06BH
+	DW	RAMWORD
+	DB	0C9H,0C9H,0C9H,0C9H
+STUB63R:
+	DB	0EDH,063H
+	DW	ROMWORD
+	DB	0C9H,0C9H,0C9H,0C9H
+STUB63M:
+	DB	0EDH,063H
+	DW	RAMWORD
+	DB	0C9H,0C9H,0C9H,0C9H
+ROMWORD:
+	DW	01234H
+
+;---------------------------------------------------------------
+STRHDR:
+	DB	'ED6B ROM EXEC PROBE',0
+STRCPU8:
+	DB	'CPU: R800 (CHGCPU 81H)',0
+STRCPUZ:
+	DB	'CPU: Z80 (NOT TURBOR)',0
+STRFTR:
+	DB	'DONE - RESET TO EXIT',0
+STREX:
+	DB	'   AF=',0
+STREXB:
+	DB	' BC=',0
+STREXC:
+	DB	' DE=',0
+SG1A:
+	DB	'G1 IN=',0
+SG1B:
+	DB	' [ROM]1234 -> HL=',0
+SG2A:
+	DB	'G2 IN=',0
+SG2B:
+	DB	' [ROM]1234 -> HL=',0
+SG3A:
+	DB	'G3 IN=',0
+SG3B:
+	DB	' [RAM]5678 -> HL=',0
+SG4A:
+	DB	'G4 IN=',0
+SG4B:
+	DB	' [RAM]5678 -> HL=',0
+SG5A:
+	DB	'G5 ED63 IN=',0
+SG5B:
+	DB	' [ROM] -> HL=',0
+SG6A:
+	DB	'G6 ED63 IN=',0
+SG6B:
+	DB	' [RAM] -> HL=',0
+SG7A:
+	DB	'G7 RAM IN=',0
+SG7B:
+	DB	' [RAM]5678 -> HL=',0
+
+CASET:
+	DW	SG1A,SG1B,00000H,STUBROM
+	DB	1
+	DW	SG2A,SG2B,0FFFFH,STUBROM
+	DB	0
+	DW	SG3A,SG3B,00000H,STUBRAM
+	DB	1
+	DW	SG4A,SG4B,09ABCH,STUBRAM
+	DB	0
+	DW	SG5A,SG5B,00000H,STUB63R
+	DB	0
+	DW	SG6A,SG6B,00000H,STUB63M
+	DB	0
+	DW	SG7A,SG7B,00000H,RAMSTUB
+	DB	0
+
+;---------------------------------------------------------------
+; Work cells live in RAM (page 3), NOT in the ROM image.
+TP	EQU	0E100H
+CSA	EQU	0E102H
+CSB	EQU	0E104H
+CINIT	EQU	0E106H
+CSTUB	EQU	0E108H
+CEXTRA	EQU	0E10AH
+CRES	EQU	0E10BH
+CRESAF	EQU	0E10DH
+CRESBC	EQU	0E10FH
+CRESDE	EQU	0E111H
+CPUPTR	EQU	0E113H
+
+	END

@@ -1,0 +1,41 @@
+; ZBTUNQ.MAC - test table: undefined / undocumented, group Q - undocumented IXH/IXL/IYH/IYL operations
+;
+; Split 2026-12-02 from the combined ZBTUND draft for
+; isolated capture (see splitUND.py). uCsim-verified group; the safest of the four split tables.
+; Expected values follow the documented undocumented-Z80
+; model; real hardware is the arbiter. Record layout is
+; in ZBCORE.MAC. All cases are CPU mask 3 (Z80 and R800).
+
+	.Z80
+	PUBLIC	ZBTUNQ
+
+	CSEG
+ZBTUNQ:
+; Q1: LD IXH,5AH / LD A,IXH - A=5AH, IX=5A78H, F=A5H preserved
+	DB	'Q','1'
+	DB	3,0
+	DW	00A5H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,5,0DDH,26H,5AH,0DDH,7CH,00H,00H,00H
+; Q2: LD IYL,0A5H / LD A,IYL - A=0A5H, IY=9AA5H, F=5AH preserved
+	DB	'Q','2'
+	DB	3,0
+	DW	005AH,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,5,0FDH,2EH,0A5H,0FDH,7DH,00H,00H,00H
+; Q3: DEC IXH / LD A,IXH - A=55H, IX=5578H, F=03H (DEC r form, C preserved)
+	DB	'Q','3'
+	DB	3,0
+	DW	0001H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,4,0DDH,25H,0DDH,7CH,00H,00H,00H,00H
+; Q4: ADD A,IYH - A=10H+9AH=AAH, F=A8H
+	DB	'Q','4'
+	DB	3,0
+	DW	1000H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0FDH,84H,00H,00H,00H,00H,00H,00H
+; end of table
+	DW	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+
+	END

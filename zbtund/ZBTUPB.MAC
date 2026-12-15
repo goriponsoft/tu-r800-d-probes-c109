@@ -1,0 +1,41 @@
+; ZBTUPB.MAC - test table: undefined / undocumented, group P - DD/FD prefix before instructions that do not use HL
+;
+; Split 2026-12-02 from the combined ZBTUND draft for
+; isolated capture (see splitUND.py). The prefix must be consumed and the base instruction run unchanged.
+; Expected values follow the documented undocumented-Z80
+; model; real hardware is the arbiter. Record layout is
+; in ZBCORE.MAC. All cases are CPU mask 3 (Z80 and R800).
+
+	.Z80
+	PUBLIC	ZBTUPB
+
+	CSEG
+ZBTUPB:
+; P5: DD + ADD A,B - A=10H+11H=21H, F=20H
+	DB	'P','5'
+	DB	3,0
+	DW	1000H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0DDH,80H,00H,00H,00H,00H,00H,00H
+; P6: FD + ADD A,A - A=84H+84H=08H, F=0DH
+	DB	'P','6'
+	DB	3,0
+	DW	8400H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0FDH,87H,00H,00H,00H,00H,00H,00H
+; P7: DD + SUB B - A=30H-11H=1FH, F=1AH
+	DB	'P','7'
+	DB	3,0
+	DW	3000H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0DDH,90H,00H,00H,00H,00H,00H,00H
+; P8: FD + CP B - A=30H preserved, F=12H (XF/YF from B)
+	DB	'P','8'
+	DB	3,0
+	DW	3000H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0FDH,0B8H,00H,00H,00H,00H,00H,00H
+; end of table
+	DW	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+
+	END

@@ -1,0 +1,31 @@
+# Makefile.zb - build ZBENCH.COM with um80/ul80
+#
+# UM80DIR must point at an um80_and_friends checkout (the
+# goriponsoft fork, or upstream). -t is passed to um80 so that
+# PUBLIC/EXTRN names are truncated to 6 characters on both
+# sides, as in the M80/LINK-80 flow; every cross-module name
+# in these sources is 6 characters or less anyway.
+#
+#   make -f Makefile.zb UM80DIR=/path/to/um80_and_friends
+#
+# The link order matters: ZBMAIN.REL first, so the wrapper's
+# entry point lands at 0100h.
+
+UM80DIR ?= $(CURDIR)/um80_and_friends
+UM80 = PYTHONPATH=$(UM80DIR) python3 -m um80.um80 -t
+UL80 = PYTHONPATH=$(UM80DIR) python3 -m um80.ul80
+
+RELS = ZBMAIN.rel ZBCORE.rel ZBT16.rel ZBTXCB.rel ZBTMUL.rel ZBT8.rel ZBTCB.rel ZBTXY.rel ZBTXR.rel ZBTAXY.rel ZBTAX2.rel ZBTGOLD.rel
+
+all: ZBENCH.COM
+
+ZBENCH.COM: $(RELS)
+	$(UL80) -o $@ $(RELS)
+
+%.rel: %.MAC
+	$(UM80) -o $@ $<
+
+clean:
+	rm -f *.rel ZBENCH.COM
+
+.PHONY: all clean

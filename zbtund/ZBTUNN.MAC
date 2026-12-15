@@ -1,0 +1,77 @@
+; ZBTUNN.MAC - test table: undefined / undocumented, group N (plain) - unassigned ED second bytes outside the block range
+;
+; Split 2026-12-02 from the combined ZBTUND draft for
+; isolated capture (see splitUND.py). Model: every unassigned ED encoding is a 2-byte NOP.
+; Expected values follow the documented undocumented-Z80
+; model; real hardware is the arbiter. Record layout is
+; in ZBCORE.MAC. All cases are CPU mask 3 (Z80 and R800).
+
+	.Z80
+	PUBLIC	ZBTUNN
+
+	CSEG
+ZBTUNN:
+; N1: ED 00H (unassigned) - 2-byte NOP, all registers and F=A5H preserved
+	DB	'N','1'
+	DB	3,0
+	DW	3CA5H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,00H,00H,00H,00H,00H,00H,00H
+; N2: ED 13H (unassigned) - 2-byte NOP, all registers and F=FFH preserved
+	DB	'N','2'
+	DB	3,0
+	DW	00FFH,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,13H,00H,00H,00H,00H,00H,00H
+; N3: ED 27H (unassigned) - 2-byte NOP, all registers and F=5AH preserved
+	DB	'N','3'
+	DB	3,0
+	DW	805AH,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,27H,00H,00H,00H,00H,00H,00H
+; N4: ED 3FH (unassigned) - 2-byte NOP, all registers and F=01H preserved
+	DB	'N','4'
+	DB	3,0
+	DW	2801H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,3FH,00H,00H,00H,00H,00H,00H
+; N5: ED 82H (unassigned) - 2-byte NOP, all registers and F=C0H preserved
+	DB	'N','5'
+	DB	3,0
+	DW	0FFC0H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,82H,00H,00H,00H,00H,00H,00H
+; N6: ED 93H (unassigned) - 2-byte NOP, all registers and F=3CH preserved
+	DB	'N','6'
+	DB	3,0
+	DW	5A3CH,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,93H,00H,00H,00H,00H,00H,00H
+; N7: ED 9EH (unassigned) - 2-byte NOP, all registers and F=96H preserved
+	DB	'N','7'
+	DB	3,0
+	DW	0A596H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,9EH,00H,00H,00H,00H,00H,00H
+; NA: ED C2H (unassigned) - 2-byte NOP, all registers and F=42H preserved
+	DB	'N','A'
+	DB	3,0
+	DW	9942H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0C2H,00H,00H,00H,00H,00H,00H
+; NB: ED D7H (unassigned) - 2-byte NOP, all registers and F=18H preserved
+	DB	'N','B'
+	DB	3,0
+	DW	0C318H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0D7H,00H,00H,00H,00H,00H,00H
+; NC: ED FEH (unassigned) - 2-byte NOP, all registers and F=E7H preserved
+	DB	'N','C'
+	DB	3,0
+	DW	7EE7H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,2,0EDH,0FEH,00H,00H,00H,00H,00H,00H
+; end of table
+	DW	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+
+	END

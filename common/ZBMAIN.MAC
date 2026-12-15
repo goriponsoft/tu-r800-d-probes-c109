@@ -1,0 +1,637 @@
+; ZBMAIN.MAC - Z80 series CPU instruction test bench:
+; MSX-DOS wrapper (ZBENCH.COM)
+;
+; Everything environment-specific lives here: command line,
+; BDOS console output, exit. The core (ZBCORE.MAC) and the
+; test tables (ZBT*.MAC) know nothing about MSX-DOS.
+;
+; Usage:
+;   ZBENCH      capture: run Z80 and R800 cases, dump results
+;   ZBENCH Z    capture: run Z80 cases only
+;   ZBENCH R    capture: run R800 cases only
+;   ZBENCH C Z  check: run Z80 cases, compare against GOLDZ
+;   ZBENCH C R  check: run R800 cases, compare against GOLDR
+; In check mode the letters may be combined in any order
+; (ZBENCH CZ works). C with no Z/R defaults to Z80 / GOLDZ.
+; Check mode needs a single CPU: the golden tables hold one
+; record per executed case, in execution order, for the
+; selected CPU mask, and the golden pointer simply advances
+; one record per case across the table list.
+;
+; Output: one line per case with the full captured state, so
+; a run on real hardware and a run under an emulator can be
+; compared with a plain text diff.
+;
+; This module must be linked first: its CSEG starts at 0100h.
+
+	.Z80
+	EXTRN	ZB_RUN
+	EXTRN	ZB_CMP
+	EXTRN	SCRB
+	EXTRN	ZBT16
+	EXTRN	ZBTXCB
+	EXTRN	ZBTMUL
+	EXTRN	ZBT8
+	EXTRN	ZBTCB
+	EXTRN	ZBTXY
+	EXTRN	ZBTXR
+	EXTRN	ZBTAXY
+	EXTRN	ZBTAX2
+	EXTRN	GOLDZ
+	EXTRN	GOLDR
+
+BDOS	EQU	0005H
+
+	CSEG
+START:
+	LD	SP,STACK+256
+	EI
+	LD	DE,MSGTTL
+	LD	C,9
+	CALL	BDOS
+	; Print the scratch base: BIT (HL) / (IX+d) XF/YF are
+	; read against the operand address (SCRB + offset), so a
+	; capture is only interpretable with this address on it
+	; (BIT-HL-WZ-memo.md). (HL) cases sit at SCRB+0080h.
+	LD	DE,MSGSCR
+	LD	C,9
+	CALL	BDOS
+	LD	HL,SCRB
+	CALL	PHW
+	LD	DE,MSGCRLF
+	LD	C,9
+	CALL	BDOS
+	; CPU mask: default 3 (Z80|R800); a Z or R in the
+	; command tail selects one CPU (last one wins)
+	LD	A,3
+	LD	(CPUMSK),A
+	XOR	A
+	LD	(MODE),A	; 0 = capture, 1 = check
+	LD	A,(0080H)	; command tail length
+	OR	A
+	JR	Z,ZMN0
+	LD	B,A
+	LD	HL,0081H
+ZSCN:
+	LD	A,(HL)
+	INC	HL
+	CP	'Z'
+	JR	Z,ZSZ
+	CP	'z'
+	JR	Z,ZSZ
+	CP	'R'
+	JR	Z,ZSR
+	CP	'r'
+	JR	Z,ZSR
+	CP	'C'
+	JR	Z,ZSC
+	CP	'c'
+	JR	Z,ZSC
+	JR	ZSNX
+ZSC:
+	LD	A,1
+	LD	(MODE),A
+	JR	ZSNX
+ZSZ:
+	LD	A,1
+	LD	(CPUMSK),A
+	JR	ZSNX
+ZSR:
+	LD	A,2
+	LD	(CPUMSK),A
+ZSNX:
+	DJNZ	ZSCN
+ZMN0:
+	LD	A,(MODE)
+	OR	A
+	JR	Z,ZMN0B
+	LD	A,(CPUMSK)
+	CP	2
+	JR	Z,ZMN0R
+	LD	HL,GOLDZ
+	LD	DE,HDRGZ
+	JR	ZMN0S
+ZMN0R:
+	LD	HL,GOLDR
+	LD	DE,HDRGR
+ZMN0S:
+	LD	(GOLDPTR),HL
+	LD	C,9
+	CALL	BDOS		; DE = golden provenance header
+ZMN0B:
+	LD	HL,TBLLST
+	LD	(LSTP),HL
+ZMNT:
+	LD	HL,(LSTP)
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	A,D
+	OR	E
+	JP	Z,ZMND		; table address 0: done
+	LD	(TBLA),DE
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	(LSTP),HL
+	LD	C,9
+	CALL	BDOS		; DE = table header string
+	LD	HL,(TBLA)
+	LD	DE,RBUF
+	LD	A,(CPUMSK)
+	CALL	ZB_RUN
+	EI			; the core leaves interrupts off
+	LD	(TCNT),BC
+	LD	HL,RBUF
+	LD	(RPTR2),HL
+	LD	HL,(TCNT)
+	LD	(LEFT),HL
+	LD	HL,0
+	LD	(PASSC),HL
+	LD	(FAILC),HL
+	LD	A,(MODE)
+	OR	A
+	JP	NZ,ZCK0
+ZPR0:
+	LD	HL,(LEFT)
+	LD	A,H
+	OR	L
+	JR	Z,ZPR9
+	CALL	PRREC
+	LD	HL,(RPTR2)
+	LD	DE,28
+	ADD	HL,DE
+	LD	(RPTR2),HL
+	LD	HL,(LEFT)
+	DEC	HL
+	LD	(LEFT),HL
+	JR	ZPR0
+ZPR9:
+	LD	DE,MSGCNT
+	LD	C,9
+	CALL	BDOS
+	LD	HL,(TCNT)
+	CALL	PRDEC
+	LD	DE,MSGCRLF
+	LD	C,9
+	CALL	BDOS
+	JP	ZMNT
+; --- check mode: one PASS/FAIL line per case ----------------
+ZCK0:
+	LD	HL,(LEFT)
+	LD	A,H
+	OR	L
+	JR	Z,ZCK9
+	CALL	PRCHK
+	LD	A,(DIFMSK)
+	OR	A
+	JR	Z,ZCKP
+	LD	HL,(FAILC)
+	INC	HL
+	LD	(FAILC),HL
+	JR	ZCKN
+ZCKP:
+	LD	HL,(PASSC)
+	INC	HL
+	LD	(PASSC),HL
+ZCKN:
+	LD	HL,(RPTR2)
+	LD	DE,28
+	ADD	HL,DE
+	LD	(RPTR2),HL
+	LD	HL,(GOLDPTR)
+	LD	DE,28
+	ADD	HL,DE
+	LD	(GOLDPTR),HL
+	LD	HL,(LEFT)
+	DEC	HL
+	LD	(LEFT),HL
+	JP	ZCK0
+ZCK9:
+	LD	DE,SUMP
+	LD	C,9
+	CALL	BDOS
+	LD	HL,(PASSC)
+	CALL	PRDEC
+	LD	DE,SUMF
+	LD	C,9
+	CALL	BDOS
+	LD	HL,(FAILC)
+	CALL	PRDEC
+	LD	DE,MSGCRLF
+	LD	C,9
+	CALL	BDOS
+	JP	ZMNT
+ZMND:
+	LD	DE,MSGEND
+	LD	C,9
+	CALL	BDOS
+	JP	0000H
+
+;---------------------------------------------------------------
+; PRREC - print the result record at (RPTR2) as one line:
+;   B3 AF=0000 BC=0000 DE=0000 HL=0001 IX=0000 ... MEM=0000
+PRREC:
+	LD	HL,(RPTR2)
+	LD	A,(HL)
+	CALL	PCH		; ID char 1
+	INC	HL
+	LD	A,(HL)
+	CALL	PCH		; ID char 2
+	LD	A,' '
+	CALL	PCH
+	LD	HL,FLDTBL
+	LD	(FPTR),HL
+ZPR1:
+	LD	HL,(FPTR)
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	A,(HL)		; record offset of the field
+	INC	HL
+	LD	(FPTR),HL
+	LD	(FOFF),A
+	LD	A,D
+	OR	E
+	JR	Z,ZPR2		; label address 0: end of fields
+	LD	C,9
+	CALL	BDOS		; DE = field label
+	LD	HL,(RPTR2)
+	LD	A,(FOFF)
+	ADD	A,L
+	LD	L,A
+	JR	NC,ZPR3
+	INC	H
+ZPR3:
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	EX	DE,HL
+	CALL	PHW
+	LD	A,' '
+	CALL	PCH
+	JR	ZPR1
+ZPR2:
+	LD	A,13
+	CALL	PCH
+	LD	A,10
+	CALL	PCH
+	RET
+
+;---------------------------------------------------------------
+; PHW - print HL as 4 hex digits
+PHW:
+	PUSH	HL
+	LD	A,H
+	CALL	PHB
+	POP	HL
+	LD	A,L
+; PHB - print A as 2 hex digits
+PHB:
+	PUSH	AF
+	RRCA
+	RRCA
+	RRCA
+	RRCA
+	CALL	PHN
+	POP	AF
+; PHN - print the low nibble of A as 1 hex digit
+PHN:
+	AND	0FH
+	CP	10
+	JR	C,PHN1
+	ADD	A,7
+PHN1:
+	ADD	A,'0'
+; PCH - print the character in A (BDOS console output).
+; Preserves BC, DE, HL.
+PCH:
+	PUSH	BC
+	PUSH	DE
+	PUSH	HL
+	LD	E,A
+	LD	C,2
+	CALL	BDOS
+	POP	HL
+	POP	DE
+	POP	BC
+	RET
+
+;---------------------------------------------------------------
+; PRCHK - check-mode line for the record at (RPTR2) against
+; the golden record at (GOLDPTR). The core's ZB_CMP decides
+; pass/fail and which fields differ (DIFMSK); this routine
+; only displays: "B3 PASS" or, per differing field,
+; "Y1 FAIL AF gold=0098 got=0090" (DESIGN.md format).
+PRCHK:
+	LD	HL,(RPTR2)
+	LD	DE,(GOLDPTR)
+	CALL	ZB_CMP
+	LD	(DIFMSK),A
+	LD	HL,(RPTR2)
+	LD	A,(HL)
+	CALL	PCH		; ID char 1
+	INC	HL
+	LD	A,(HL)
+	CALL	PCH		; ID char 2
+	LD	A,' '
+	CALL	PCH
+	LD	A,(DIFMSK)
+	OR	A
+	JR	NZ,ZCF0
+	LD	DE,MSGPP
+	LD	C,9
+	CALL	BDOS
+	JR	ZCF9
+ZCF0:
+	LD	DE,MSGFF
+	LD	C,9
+	CALL	BDOS
+	LD	A,(DIFMSK)
+	AND	80H
+	JR	Z,ZCF1
+	LD	DE,MSGIDM
+	LD	C,9
+	CALL	BDOS
+ZCF1:
+	LD	HL,CHKTBL
+	LD	(FPTR),HL
+ZCF2:
+	LD	HL,(FPTR)
+	LD	A,(HL)		; field bit (0 = end of table)
+	INC	HL
+	LD	(FOFF2),A
+	OR	A
+	JR	Z,ZCF9
+	LD	A,(HL)		; record offset
+	INC	HL
+	LD	(FOFF),A
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)		; DE = field label
+	INC	HL
+	LD	(FPTR),HL
+	LD	A,(DIFMSK)
+	LD	B,A
+	LD	A,(FOFF2)
+	AND	B
+	JR	Z,ZCF2		; field agrees: skip it
+	LD	A,' '
+	CALL	PCH
+	LD	C,9
+	CALL	BDOS		; field label (DE)
+	LD	DE,MSGGLD
+	LD	C,9
+	CALL	BDOS
+	LD	HL,(GOLDPTR)
+	LD	A,(FOFF)
+	CALL	ZOFFW
+	CALL	PHW
+	LD	DE,MSGGOT
+	LD	C,9
+	CALL	BDOS
+	LD	HL,(RPTR2)
+	LD	A,(FOFF)
+	CALL	ZOFFW
+	CALL	PHW
+	JR	ZCF2
+ZCF9:
+	LD	A,13
+	CALL	PCH
+	LD	A,10
+	CALL	PCH
+	RET
+; ZOFFW - HL := word at (HL + A). Clobbers A, DE.
+ZOFFW:
+	ADD	A,L
+	LD	L,A
+	JR	NC,ZOF1
+	INC	H
+ZOF1:
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	EX	DE,HL
+	RET
+
+;---------------------------------------------------------------
+; PRDEC - print HL as unsigned decimal, no leading zeros
+PRDEC:
+	LD	(VAL),HL
+	LD	HL,POWT
+	LD	(PPTR),HL
+	LD	A,0
+	LD	(STARTD),A
+ZPRL:
+	LD	HL,(PPTR)
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	(PPTR),HL
+	LD	A,D
+	OR	E
+	RET	Z		; power 0: done
+	LD	HL,(VAL)
+	LD	A,0		; digit
+ZSUB:
+	OR	A
+	SBC	HL,DE
+	JR	C,ZOVR
+	INC	A
+	JR	ZSUB
+ZOVR:
+	ADD	HL,DE
+	LD	(VAL),HL
+	LD	B,A		; keep the digit in B
+	LD	A,(STARTD)
+	OR	A
+	JR	NZ,ZOUT
+	LD	A,B
+	OR	A
+	JR	NZ,ZOUT
+	LD	A,D		; suppress the zero unless power is 1
+	OR	A
+	JR	NZ,ZSKP
+	LD	A,E
+	CP	1
+	JR	NZ,ZSKP
+ZOUT:
+	LD	A,1
+	LD	(STARTD),A
+	LD	A,B
+	ADD	A,'0'
+	CALL	PCH
+ZSKP:
+	JR	ZPRL
+POWT:
+	DW	10000,1000,100,10,1,0
+
+;---------------------------------------------------------------
+; Table list: pairs of (table address, header string),
+; terminated by a zero table address.
+TBLLST:
+	DW	ZBT16
+	DW	NM16
+	DW	ZBTXCB
+	DW	NMXCB
+	DW	ZBTMUL
+	DW	NMMUL
+	DW	ZBT8
+	DW	NM8
+	DW	ZBTCB
+	DW	NMCB
+	DW	ZBTXY
+	DW	NMXY
+	DW	ZBTXR
+	DW	NMXR
+	DW	ZBTAXY
+	DW	NMAU
+	DW	ZBTAX2
+	DW	NMAX2
+	DW	0
+NM16:
+	DB	'-- ZBT16: 16-BIT ARITHMETIC',13,10,'$'
+NMXCB:
+	DB	'-- ZBTXCB: DD/FD CB',13,10,'$'
+NMMUL:
+	DB	'-- ZBTMUL: R800 MULTIPLICATION',13,10,'$'
+NM8:
+	DB	'-- ZBT8: 8-BIT ARITHMETIC/LOGIC',13,10,'$'
+NMCB:
+	DB	'-- ZBTCB: PLAIN CB GROUP',13,10,'$'
+NMXY:
+	DB	'-- ZBTXY: CP/BIT X-Y DISCRIMINATION',13,10,'$'
+NMXR:
+	DB	'-- ZBTXR: R800 DDCB REGISTER-COPY PROBE',13,10,'$'
+NMAU:
+	DB	'-- ZBTAXY: R800 ALU/INC/DEC X-Y PROBE',13,10,'$'
+NMAX2:
+	DB	'-- ZBTAX2: R800 X-Y FAMILIES 2',13,10,'$'
+MSGSCR:
+	DB	'SCRB=$'
+MSGTTL:
+	DB	'ZBENCH - Z80/R800 CPU INSTRUCTION TEST BENCH',13,10,'$'
+MSGCNT:
+	DB	'CASES: $'
+MSGCRLF:
+	DB	13,10,'$'
+MSGEND:
+	DB	'END',13,10,'$'
+HDRGZ:
+	DB	'CHECK: GOLDZ FS-A1WSX/T9769 Z80 2026-11-19',13,10,'$'
+HDRGR:
+	DB	'CHECK: GOLDR FS-A1ST R800 2026-11-19',13,10,'$'
+MSGPP:
+	DB	'PASS$'
+MSGFF:
+	DB	'FAIL$'
+MSGIDM:
+	DB	' ID-MISMATCH$'
+MSGGLD:
+	DB	' gold=$'
+MSGGOT:
+	DB	' got=$'
+SUMP:
+	DB	'PASS: $'
+SUMF:
+	DB	' FAIL: $'
+
+; Check field list: (difference bit, record offset, label).
+; Bit order matches ZB_CMP: AF,BC,DE,HL,IX,IY,MEM.
+CHKTBL:
+	DB	01H,2
+	DW	L_AF
+	DB	02H,4
+	DW	L_BC
+	DB	04H,6
+	DW	L_DE
+	DB	08H,8
+	DW	L_HL
+	DB	10H,10
+	DW	L_IX
+	DB	20H,12
+	DW	L_IY
+	DB	40H,24
+	DW	L_MEM
+	DB	0,0
+	DW	0
+
+; Field list for PRREC: (label string, record offset) pairs.
+FLDTBL:
+	DW	L_AF
+	DB	2
+	DW	L_BC
+	DB	4
+	DW	L_DE
+	DB	6
+	DW	L_HL
+	DB	8
+	DW	L_IX
+	DB	10
+	DW	L_IY
+	DB	12
+	DW	L_SP
+	DB	14
+	DW	L_AF2
+	DB	16
+	DW	L_BC2
+	DB	18
+	DW	L_DE2
+	DB	20
+	DW	L_HL2
+	DB	22
+	DW	L_MEM
+	DB	24
+	DW	0
+	DB	0
+L_AF:
+	DB	'AF=$'
+L_BC:
+	DB	'BC=$'
+L_DE:
+	DB	'DE=$'
+L_HL:
+	DB	'HL=$'
+L_IX:
+	DB	'IX=$'
+L_IY:
+	DB	'IY=$'
+L_SP:
+	DB	'SP=$'
+L_AF2:
+	DB	'AF',27H,'=$'
+L_BC2:
+	DB	'BC',27H,'=$'
+L_DE2:
+	DB	'DE',27H,'=$'
+L_HL2:
+	DB	'HL',27H,'=$'
+L_MEM:
+	DB	'MEM=$'
+
+	DSEG
+CPUMSK:	DS	1
+MODE:	DS	1
+GOLDPTR:	DS	2
+DIFMSK:	DS	1
+FOFF2:	DS	1
+PASSC:	DS	2
+FAILC:	DS	2
+LSTP:	DS	2
+TBLA:	DS	2
+TCNT:	DS	2
+RPTR2:	DS	2
+LEFT:	DS	2
+FPTR:	DS	2
+FOFF:	DS	1
+VAL:	DS	2
+PPTR:	DS	2
+STARTD:	DS	1
+RBUF:	DS	3584		; 128 result records
+STACK:	DS	256
+
+	END

@@ -1,0 +1,382 @@
+;===============================================================
+; WZCAL - does BIT (HL) leak WZ (MEMPTR) on the R800?
+; Calibration probe, run in R800 mode (FS-A1ST). Running
+; it in Z80 mode as well gives the control for free.
+;
+; Background: the first WZRETN capture was taken in
+; R800 mode by mistake, and every reading stuck at
+; (0,0) - controls included, so the run calibrated
+; nothing. Before any R800 WZ readout can be trusted,
+; the readout premise itself needs checking on the
+; R800: make a known WZ by an operation whose WZ
+; effect is not in doubt, then read BIT 0,(HL).
+;
+; Method: for each preset operation and each pattern
+; value P, a readout stub (BIT 0,(HL) / PUSH AF /
+; JP back) is placed so the preset lands on it with
+; WZ = P if the operation sets WZ as documented:
+;   JPHL  JP (HL), HL = P          (stub at P, HL = P)
+;   JPNN  JP P                     (stub at P, HL = SCR)
+;   CALL  CALL P                   (stub at P, HL = SCR)
+;   LDAN  LD A,(P-1), fall through (stub after the LD,
+;                                   HL = SCR; WZ = P if
+;                                   the (nn) rule holds)
+;   RET   P pushed, RET            (stub at P, HL = SCR)
+; SCR = 0A800h: its bit-11/13 pattern is (1,1), which
+; no P pattern uses, so if a reading comes back (1,1)
+; the readout is leaking HL, not WZ. P patterns:
+; 8000h = (0,0), 8800h = (1,0), A000h = (0,1).
+; Tag: WZ if the reading equals P's pattern, HL if it
+; equals SCR's, ZERO if (0,0) otherwise, else OTH.
+; (For P = 8000h the WZ and ZERO readings coincide;
+; the other two patterns carry the discrimination.)
+; Interrupts are off across preset + readout.
+;
+; Output: "WZ <meth> P=xxxx XF=b YF=b <tag>" per trial,
+; first line "WZCAL", last line "END". MSX-DOS.
+; Hex printing preserves HL around BDOS calls.
+;===============================================================
+BDOS	EQU	0005H
+SCR	EQU	0A800H
+
+	.Z80
+	ORG	0100H
+START:
+	LD	SP,STK+256
+	LD	DE,MSGHDR
+	CALL	PRSTR
+	LD	HL,TRIALS
+	LD	(TP),HL
+CALP:
+	LD	HL,(TP)
+	LD	DE,TRIEND
+	LD	A,H
+	CP	D
+	JR	NZ,CARUN
+	LD	A,L
+	CP	E
+	JR	Z,CADONE
+CARUN:
+	CALL	RUNTRIAL
+	EI
+	CALL	PRINT
+	JR	CALP
+CADONE:
+	LD	DE,MSGFTR
+	CALL	PRSTR
+	LD	C,0
+	JP	BDOS
+
+; RUNTRIAL: entry = method(1), P(2). TP += 3.
+RUNTRIAL:
+	LD	HL,(TP)
+	LD	A,(HL)
+	LD	(MIDX),A
+	INC	HL
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	LD	(PVAL),DE
+	INC	HL
+	LD	(TP),HL
+	; copy stub to P (for LDAN also, harmless) and to FALL+3
+	LD	HL,STUBSRC
+	LD	DE,(PVAL)
+	LD	BC,6
+	LDIR
+	LD	HL,STUBSRC
+	LD	DE,FALL+3
+	LD	BC,6
+	LDIR
+	; patch LDAN operand: nn = P-1
+	LD	HL,(PVAL)
+	DEC	HL
+	LD	(FALL+1),HL
+	; patch JPNN / CALL operands
+	LD	HL,(PVAL)
+	LD	(JPNNI+1),HL
+	LD	(CALLI+1),HL
+	; discard flag: CALL and LDAN push one extra word
+	LD	A,(MIDX)
+	CP	2
+	JR	Z,RTD1
+	CP	3
+	JR	Z,RTD1
+	XOR	A
+	JR	RTD2
+RTD1:
+	LD	A,1
+RTD2:
+	LD	(DISC),A
+	DI
+	LD	A,(MIDX)
+	ADD	A,A
+	LD	HL,MTAB
+	LD	E,A
+	LD	D,0
+	ADD	HL,DE
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	EX	DE,HL
+	JP	(HL)
+MTAB:
+	DW	M_JPHL,M_JPNN,M_CALL,M_LDAN,M_RET
+M_JPHL:
+	LD	HL,(PVAL)
+	JP	(HL)
+M_JPNN:
+	LD	HL,SCR
+JPNNI:
+	JP	0000H
+M_CALL:
+	LD	HL,SCR
+CALLI:
+	CALL	0000H
+	; (the stub jumps to RETPT; never falls here)
+M_LDAN:
+	LD	HL,SCR
+	CALL	FALL
+	; (same)
+M_RET:
+	LD	HL,(PVAL)
+	PUSH	HL
+	LD	HL,SCR
+	RET
+
+RETPT:
+	POP	AF		; AF the stub pushed (BIT flags)
+	PUSH	AF
+	POP	BC		; C = F
+	LD	A,C
+	LD	(FCAP),A
+	LD	A,(DISC)
+	OR	A
+	JR	Z,RTNOD
+	POP	BC		; drop the extra return address
+RTNOD:
+	RET
+
+STUBSRC:
+	DB	0CBH,046H	; BIT 0,(HL)
+	DB	0F5H		; PUSH AF
+	DB	0C3H		; JP RETPT
+	DW	RETPT
+FALL:
+	DB	03AH,000H,000H	; LD A,(nn) - patched
+	DS	6		; stub copy lands here
+
+;---------------------------------------------------------------
+; PRINT (called from the main loop after RUNTRIAL -
+; RUNTRIAL returns via RETPT's RET to CALP; printing is
+; done here as a separate step: CALP calls RUNTRIAL,
+; which ends at RETPT/RET, then CALP2 prints.)
+PRINT:
+	LD	DE,MSGWZ
+	CALL	PRSTR
+	LD	A,(MIDX)
+	ADD	A,A
+	ADD	A,A
+	LD	HL,MNAM
+	LD	E,A
+	LD	D,0
+	ADD	HL,DE
+	LD	B,4
+PP1:
+	LD	A,(HL)
+	LD	E,A
+	PUSH	HL
+	PUSH	BC
+	CALL	PRCH
+	POP	BC
+	POP	HL
+	INC	HL
+	DJNZ	PP1
+	LD	DE,MSGP
+	CALL	PRSTR
+	LD	HL,(PVAL)
+	CALL	PRHEX16
+	LD	DE,MSGXF
+	CALL	PRSTR
+	LD	A,(FCAP)
+	AND	008H
+	LD	E,'0'
+	JR	Z,PP2
+	LD	E,'1'
+PP2:
+	CALL	PRCH
+	LD	DE,MSGYF
+	CALL	PRSTR
+	LD	A,(FCAP)
+	AND	020H
+	LD	E,'0'
+	JR	Z,PP3
+	LD	E,'1'
+PP3:
+	CALL	PRCH
+	LD	E,' '
+	CALL	PRCH
+	; reading pair in C: (YF<<1)|XF
+	LD	A,(FCAP)
+	RRCA
+	RRCA
+	RRCA
+	AND	001H
+	LD	C,A
+	LD	A,(FCAP)
+	AND	020H
+	JR	Z,PP4
+	SET	1,C
+PP4:
+	LD	HL,(PVAL)
+	CALL	PATOF
+	CP	C
+	LD	DE,TAGWZ
+	JR	Z,PP9
+	LD	A,C
+	CP	3
+	LD	DE,TAGHL
+	JR	Z,PP9
+	LD	A,C
+	OR	A
+	LD	DE,TAGZERO
+	JR	Z,PP9
+	LD	DE,TAGOTH
+PP9:
+	CALL	PRSTR
+	JP	PRCRLF
+
+; PATOF: A = (bit13<<1)|bit11 of HL. Clobbers B.
+PATOF:
+	LD	A,H
+	AND	008H
+	JR	Z,PT0
+	LD	A,1
+	JR	PT1
+PT0:
+	XOR	A
+PT1:
+	LD	B,A
+	LD	A,H
+	AND	020H
+	JR	Z,PT2
+	SET	1,B
+PT2:
+	LD	A,B
+	RET
+
+;---------------------------------------------------------------
+PRSTR:
+	LD	C,09H
+	JP	BDOS
+PRCRLF:
+	LD	DE,MSGCRLF
+	LD	C,09H
+	JP	BDOS
+PRCH:
+	LD	C,02H
+	JP	BDOS
+PRHEX16:
+	PUSH	HL
+	LD	A,H
+	CALL	PRHEX8
+	POP	HL
+	LD	A,L
+	CALL	PRHEX8
+	RET
+PRHEX8:
+	PUSH	AF
+	SRL	A
+	SRL	A
+	SRL	A
+	SRL	A
+	CALL	PRNIB
+	POP	AF
+	AND	0FH
+PRNIB:
+	ADD	A,'0'
+	CP	'9'+1
+	JR	C,PRNOK
+	ADD	A,7
+PRNOK:
+	LD	E,A
+	LD	C,02H
+	JP	BDOS
+
+;---------------------------------------------------------------
+MSGHDR:
+	DB	'WZCAL',13,10,'$'
+MSGFTR:
+	DB	'END',13,10,'$'
+MSGCRLF:
+	DB	13,10,'$'
+MSGWZ:
+	DB	'WZ $'
+MSGP:
+	DB	' P=$'
+MSGXF:
+	DB	' XF=$'
+MSGYF:
+	DB	' YF=$'
+TAGWZ:
+	DB	'WZ$'
+TAGHL:
+	DB	'HL$'
+TAGZERO:
+	DB	'ZERO$'
+TAGOTH:
+	DB	'OTH$'
+MNAM:
+	DB	'JPHL'
+	DB	'JPNN'
+	DB	'CALL'
+	DB	'LDAN'
+	DB	'RET '
+
+TRIALS:
+	DB	0
+	DW	08000H
+	DB	0
+	DW	08800H
+	DB	0
+	DW	0A000H
+	DB	1
+	DW	08000H
+	DB	1
+	DW	08800H
+	DB	1
+	DW	0A000H
+	DB	2
+	DW	08000H
+	DB	2
+	DW	08800H
+	DB	2
+	DW	0A000H
+	DB	3
+	DW	08000H
+	DB	3
+	DW	08800H
+	DB	3
+	DW	0A000H
+	DB	4
+	DW	08000H
+	DB	4
+	DW	08800H
+	DB	4
+	DW	0A000H
+TRIEND:
+
+TP:
+	DW	0
+MIDX:
+	DB	0
+PVAL:
+	DW	0
+DISC:
+	DB	0
+FCAP:
+	DB	0
+STK:
+	DS	256
+
+	END

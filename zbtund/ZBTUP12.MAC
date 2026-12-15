@@ -1,0 +1,29 @@
+; ZBTUP12.MAC - test table: undefined / undocumented, group P - DD/FD prefix before instructions that do not use HL
+;
+; Split 2026-12-02 from the combined ZBTUND draft for
+; isolated capture (see splitUND.py). The prefix must be consumed and the base instruction run unchanged.
+; Expected values follow the documented undocumented-Z80
+; model; real hardware is the arbiter. Record layout is
+; in ZBCORE.MAC. All cases are CPU mask 3 (Z80 and R800).
+
+	.Z80
+	PUBLIC	ZBTUP12
+
+	CSEG
+ZBTUP12:
+; P1: DD + LD B,5AH - prefix ignored, B=5AH, F=A5H preserved
+	DB	'P','1'
+	DB	3,0
+	DW	3CA5H,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,3,0DDH,06H,5AH,00H,00H,00H,00H,00H
+; P2: FD + LD C,0C3H - prefix ignored, C=0C3H, F=5AH preserved
+	DB	'P','2'
+	DB	3,0
+	DW	3C5AH,11A5H,225AH,1234H,5678H,9ABCH
+	DW	0,0,0,0
+	DB	0,3,0FDH,0EH,0C3H,00H,00H,00H,00H,00H
+; end of table
+	DW	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+
+	END

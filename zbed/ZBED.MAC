@@ -1,0 +1,347 @@
+; ZBED.MAC - R800 ED 63 / ED 6B behaviour probe (standalone .COM)
+;
+; Runs on a turboR in R800 mode under MSX-DOS and prints what
+; the two undocumented ED forms actually do, so the result can
+; be compared between individual machines:
+;
+;   ED 6B nn nn (LD HL,(nn) on Z80): three cases with different
+;   nn and different initial HL. The bytes at (nn) are set to
+;   known markers first, so a working load is recognisable.
+;   The nn values have distinct low bytes (F0h, A5h), so the
+;   printed H shows whether it tracks the instruction stream,
+;   is a fixed value (EBh / EDh / 6Bh have all been reported),
+;   or is the marker byte a real load would produce.
+;
+;   ED 63 nn nn (LD (nn),HL on Z80): two cases with different
+;   nn and HL. Marker bytes are placed at 6362h..6364h and at
+;   (nn),(nn+1) before each run, and all five bytes plus HL
+;   are printed afterwards. On the FS-A1GT the store was
+;   observed to land at 6363h with the H byte only, leaving
+;   (nn) untouched; on Z80 the store goes to (nn) as usual.
+;
+;   ED 71 (OUT (C),0 on Z80): three cases, A = 00h / 33h /
+;   CCh, each followed by a sacrificial byte and eight INC DE
+;   instructions (the same layout HRA used on the FS-A1GT).
+;   DE starts at 0 and SP is watched, so the printed DE and
+;   SP delta show what really ran. On the GT the R800 did no
+;   I/O output, skipped the byte after ED 71, and executed
+;   the value of A as an opcode instead: A=00h (NOP) and
+;   A=33h (INC SP) leave DE=7 (SP +1 for 33h), A=CCh
+;   (CALL Z,nn, not taken with Z=0) consumes two stream
+;   bytes as its operand and leaves DE=5. On Z80 the OUT
+;   happens normally and all eight INC DE run (DE=8).
+;
+; The target encodings are emitted with DB so the assembler
+; does not need to know them. Nothing here depends on the
+; timer or on interrupts; each encoding runs exactly once.
+;
+; 2026-11-28: created after HRA's r800_undocumented.md, to
+; check which ED 6B H value this FS-A1ST produces. The ED 71
+; section was added the same evening, after HRA's follow-up
+; report on ED 71 (OUT (C),0) on the FS-A1GT.
+
+	.Z80
+
+BDOS	EQU	0005H
+
+	CSEG
+
+START:
+	LD	SP,STK+256
+	LD	DE,MSGHDR
+	LD	C,09H
+	CALL	BDOS
+
+	; ---------- ED 6B case 1: nn=20F0H, HLin=0000H
+	LD	HL,07856H
+	LD	(020F0H),HL	; (nn)=56H, (nn+1)=78H
+	LD	HL,020F0H
+	LD	(VNN),HL
+	LD	HL,0000H
+	LD	(VIN),HL
+	DB	0EDH,06BH,0F0H,020H	; ED 6B 20F0H
+	LD	(VOUT),HL
+	CALL	PR6B
+
+	; ---------- ED 6B case 2: nn=20F0H, HLin=FFFFH
+	LD	HL,0FFFFH
+	LD	(VIN),HL
+	DB	0EDH,06BH,0F0H,020H	; ED 6B 20F0H
+	LD	(VOUT),HL
+	CALL	PR6B
+
+	; ---------- ED 6B case 3: nn=31A5H, HLin=1234H
+	LD	HL,0BC9AH
+	LD	(031A5H),HL	; (nn)=9AH, (nn+1)=BCH
+	LD	HL,031A5H
+	LD	(VNN),HL
+	LD	HL,01234H
+	LD	(VIN),HL
+	DB	0EDH,06BH,0A5H,031H	; ED 6B 31A5H
+	LD	(VOUT),HL
+	CALL	PR6B
+
+	; ---------- ED 63 case 1: nn=2000H, HL=ABCDH
+	LD	HL,02000H
+	LD	(VNN),HL
+	LD	A,011H
+	LD	(06362H),A
+	LD	A,022H
+	LD	(06363H),A
+	LD	A,033H
+	LD	(06364H),A
+	LD	A,044H
+	LD	(02000H),A
+	LD	A,055H
+	LD	(02001H),A
+	LD	HL,0ABCDH
+	LD	(VIN),HL
+	DB	0EDH,063H,000H,020H	; ED 63 2000H
+	LD	(VOUT),HL
+	CALL	PR63
+
+	; ---------- ED 63 case 2: nn=40C8H, HL=1234H
+	LD	HL,040C8H
+	LD	(VNN),HL
+	LD	A,011H
+	LD	(06362H),A
+	LD	A,022H
+	LD	(06363H),A
+	LD	A,033H
+	LD	(06364H),A
+	LD	A,066H
+	LD	(040C8H),A
+	LD	A,077H
+	LD	(040C9H),A
+	LD	HL,01234H
+	LD	(VIN),HL
+	DB	0EDH,063H,0C8H,040H	; ED 63 40C8H
+	LD	(VOUT),HL
+	CALL	PR63
+
+	; ---------- ED 71 case 1: A=00H (NOP if substituted)
+	LD	A,000H
+	OR	A
+	CALL	RUN71
+
+	; ---------- ED 71 case 2: A=33H (INC SP if substituted)
+	LD	A,033H
+	OR	A
+	CALL	RUN71
+
+	; ---------- ED 71 case 3: A=0CCH (CALL Z,nn if subst.)
+	LD	A,0CCH
+	OR	A
+	CALL	RUN71
+
+	LD	DE,MSGEND
+	LD	C,09H
+	CALL	BDOS
+	RET
+
+;---------------------------------------------------------------
+; PR6B: print one ED 6B result line from VNN / VIN / VOUT.
+PR6B:
+	LD	DE,MSG6B
+	LD	C,09H
+	CALL	BDOS
+	LD	HL,(VNN)
+	CALL	PRHEX16
+	LD	DE,MSGIN
+	LD	C,09H
+	CALL	BDOS
+	LD	HL,(VIN)
+	CALL	PRHEX16
+	LD	DE,MSGOUT
+	LD	C,09H
+	CALL	BDOS
+	LD	HL,(VOUT)
+	CALL	PRHEX16
+	JP	PRCRLF
+
+;---------------------------------------------------------------
+; PR63: print one ED 63 result line. Reads the five marker
+; bytes back from memory (6362H..6364H and (VNN),(VNN)+1).
+PR63:
+	LD	DE,MSG63
+	LD	C,09H
+	CALL	BDOS
+	LD	HL,(VNN)
+	CALL	PRHEX16
+	LD	DE,MSGIN
+	LD	C,09H
+	CALL	BDOS
+	LD	HL,(VIN)
+	CALL	PRHEX16
+	LD	DE,MSGOUT
+	LD	C,09H
+	CALL	BDOS
+	LD	HL,(VOUT)
+	CALL	PRHEX16
+	LD	DE,MSG62
+	LD	C,09H
+	CALL	BDOS
+	LD	A,(06362H)
+	CALL	PRHEX8
+	LD	DE,MSG63B
+	LD	C,09H
+	CALL	BDOS
+	LD	A,(06363H)
+	CALL	PRHEX8
+	LD	DE,MSG64
+	LD	C,09H
+	CALL	BDOS
+	LD	A,(06364H)
+	CALL	PRHEX8
+	LD	DE,MSGNN
+	LD	C,09H
+	CALL	BDOS
+	LD	HL,(VNN)
+	LD	A,(HL)
+	CALL	PRHEX8
+	LD	DE,MSGNN1
+	LD	C,09H
+	CALL	BDOS
+	LD	HL,(VNN)
+	INC	HL
+	LD	A,(HL)
+	CALL	PRHEX8
+	JP	PRCRLF
+
+;---------------------------------------------------------------
+; RUN71: run one ED 71 case. A and F (from the caller's OR A)
+; must reach ED 71 untouched, so only LD / DI / JP are used
+; on the way in. The block is entered with JP and left with
+; JP (HL): the stack is never used inside, because a
+; substituted INC SP would unbalance a RET. SP is saved
+; before and restored after; the delta is printed.
+RUN71:
+	LD	(VA71),A
+	LD	(SVSP),SP
+	LD	DE,0000H
+	LD	HL,R71BACK
+	DI
+	JP	BLK71
+R71BACK:
+	LD	(RSDE),DE
+	LD	HL,0000H
+	ADD	HL,SP
+	LD	(RSSP),HL
+	LD	SP,(SVSP)
+	EI
+	LD	HL,(RSSP)
+	LD	DE,(SVSP)
+	OR	A
+	SBC	HL,DE
+	LD	(RSPD),HL
+	LD	DE,MSG71
+	LD	C,09H
+	CALL	BDOS
+	LD	A,(VA71)
+	CALL	PRHEX8
+	LD	DE,MSGDE
+	LD	C,09H
+	CALL	BDOS
+	LD	HL,(RSDE)
+	CALL	PRHEX16
+	LD	DE,MSGSPD
+	LD	C,09H
+	CALL	BDOS
+	LD	HL,(RSPD)
+	CALL	PRHEX16
+	JP	PRCRLF
+
+; The measured block: ED 71, eight INC DE, JP (HL) back.
+; The first INC DE byte is the sacrificial byte: on the
+; R800 it is skipped and A is executed as the opcode, with
+; any operands read from the stream that follows it.
+BLK71:
+	DB	0EDH,071H
+	DB	013H,013H,013H,013H,013H,013H,013H,013H
+	JP	(HL)
+
+;---------------------------------------------------------------
+; PRHEX16: print HL as four hex digits (BDOS function 2).
+; The value is copied to memory first: no live register other
+; than the guarded A may cross a BDOS call.
+PRHEX16:
+	LD	(PVAL),HL
+	LD	A,(PVAL+1)
+	CALL	PRHEX8
+	LD	A,(PVAL)
+PRHEX8:
+	PUSH	AF
+	SRL	A
+	SRL	A
+	SRL	A
+	SRL	A
+	CALL	PRNIB
+	POP	AF
+PRNIB:
+	AND	0FH
+	ADD	A,90H
+	DAA
+	ADC	A,40H
+	DAA
+	LD	E,A
+	LD	C,02H
+	JP	BDOS
+PRCRLF:
+	LD	DE,MSGCRLF
+	LD	C,09H
+	JP	BDOS
+
+;---------------------------------------------------------------
+MSGHDR:
+	DB	'ZBED - R800 ED 63 / ED 6B / ED 71 PROBE (RUN IN R800 MODE)',13,10,'$'
+MSG71:
+	DB	'ED71 A=$'
+MSGDE:
+	DB	' DE=$'
+MSGSPD:
+	DB	' SPd=$'
+MSG6B:
+	DB	'ED6B nn=$'
+MSG63:
+	DB	'ED63 nn=$'
+MSGIN:
+	DB	' in=$'
+MSGOUT:
+	DB	' out=$'
+MSG62:
+	DB	' (6362)=$'
+MSG63B:
+	DB	' (6363)=$'
+MSG64:
+	DB	' (6364)=$'
+MSGNN:
+	DB	' (nn)=$'
+MSGNN1:
+	DB	' (nn+1)=$'
+MSGEND:
+	DB	'DONE',13,10,'$'
+MSGCRLF:
+	DB	13,10,'$'
+
+VNN:
+	DS	2
+VIN:
+	DS	2
+VOUT:
+	DS	2
+VA71:
+	DS	1
+SVSP:
+	DS	2
+RSDE:
+	DS	2
+RSSP:
+	DS	2
+RSPD:
+	DS	2
+PVAL:
+	DS	2
+STK:
+	DS	256
+
+	END	START

@@ -1,0 +1,591 @@
+; ZBTBIAS2.MAC - block-copy-count bias discrimination
+; (standalone .COM, follow-up to ZBTBIAS)
+;
+; Question (from the TU-R800-D speculation chapter):
+; read in units of 1/32 cycle, the stream biases form
+; an arithmetic ladder -
+;   MULUB (fast and slow)      about +2/32 (+0.063)
+;   general 1-cycle rows       about +3/32 (+0.094)
+;   MULUW (fast; slow scatters
+;     around the same place)   about +4/32 (+0.128)
+; Two readings:
+;  (P) per-instruction probability: each instruction
+;      slips +1 MCK with a probability that steps by
+;      1/8 (1/4, 3/8, 1/2). The bias is a property of
+;      the instruction and does NOT depend on how the
+;      stream is blocked.
+;  (R) block residue: the stream method runs blocks
+;      of 32 copies; if each block call leaves a fixed
+;      residue of 2 / 3 / 4 cycles that the bare-RET
+;      baseline does not subtract away, dividing by 32
+;      copies produces exactly the 1/32 ladder. The
+;      bias then scales as 1 / copies.
+;
+; Method: the ZBTBIAS sections, repeated at block
+; copy counts 16, 32 and 64. Same rows (MULUB, MULUW,
+; NOP, LDBC, ADAB, INCB, INBC, ADHL fast at the wide
+; window; MULUB, MULUW slow at the narrow window),
+; same ZBTIME stream method (turboR system timer,
+; ports E6h/E7h, 1 tick = 3.911 usec = 28.0 cycles,
+; DI, bare-RET baseline per section subtracted at
+; the tick level).
+;   cycles/instr = (T - BASE) * 28.0 / (COPIES * REPS)
+; Printed per row: D = baseline-subtracted tick delta,
+; T = cycles per instruction x 1000 (integer floor).
+; Each section header prints its COPY count; the BASE
+; and ROW lines print W = REPS as in ZBTBIAS.
+;
+; REPS per section: fast 8192 for 16/32 copies, 4096
+; for 64 copies (64 x 8192 x MULUW-fast would overrun
+; the 16-bit timer); slow 1024 for 16/32 copies, 512
+; for 64 copies (same reason). Every section is
+; baselined at its own REPS, and T is REPS-normalised,
+; so sections stay comparable.
+;
+; Predictions (T values, fast rows):
+;   reading (R) residue - bias halves/doubles with
+;   copies: at 16 copies general about 1188, MULUB
+;   about 1375, MULUW about 4500; at 64 copies general
+;   about 1047, MULUB about 1281, MULUW about 4313.
+;   reading (P) probability - no change at any copy
+;   count: general about 1094, MULUB about 1313,
+;   MULUW about 4378 (slow about 15314 / 39380).
+; Mixed outcomes are possible and are read per row
+; class (general rows vs multiply anchors).
+;
+; Validity: the 32-copy sections must reproduce the
+; ZBTBIAS values (fast anchors 1313 / 4378, general
+; rows 1093-1094, slow anchors about 15314 / 39380);
+; if they do not, the run is not comparable. If a
+; slow anchor at some copy count reads at FAST values
+; (about 1313 / 4378), the regime flipped for that
+; section: exclude that row from the bias comparison
+; and treat the flip itself as a finding.
+;
+; Runs on a turboR in R800 mode under MSX-DOS.
+; All output is English ASCII.
+
+	.Z80
+
+BDOS	EQU	0005H
+TIML	EQU	0E6H
+TIMH	EQU	0E7H
+
+	ASEG
+	ORG	0100H
+
+START:
+	LD	HL,(0006H)
+	LD	SP,HL
+	LD	HL,0
+	PUSH	HL
+	LD	DE,MSGHDR
+	CALL	PRSTR
+	LD	HL,16
+	LD	(VCOPYW),HL
+	LD	HL,TABS1
+	LD	DE,8192
+	CALL	SECT
+	LD	HL,TABS3
+	LD	DE,1024
+	CALL	SECT
+	LD	HL,32
+	LD	(VCOPYW),HL
+	LD	HL,TABS1
+	LD	DE,8192
+	CALL	SECT
+	LD	HL,TABS3
+	LD	DE,1024
+	CALL	SECT
+	LD	HL,64
+	LD	(VCOPYW),HL
+	LD	HL,TABS1
+	LD	DE,4096
+	CALL	SECT
+	LD	HL,TABS3
+	LD	DE,512
+	CALL	SECT
+	LD	DE,MSGFTR
+	CALL	PRSTR
+	JP	0000H
+
+;---------------------------------------------------------------
+; SECT: run one section. HL = row table, DE = REPS.
+; (VCOPYW) = copies per block. Measures and prints
+; the section baseline first.
+; Row record: DW name, DW pattern, DB plen, DB setup,
+; DW BC, DW DE, DW HL, DB A. Table ends with a zero
+; name. (Same record format as ZBTBIAS.)
+SECT:
+	LD	(VREPS),DE
+	LD	(TABP),HL
+	LD	DE,MCOPY
+	CALL	PRSTR
+	LD	HL,VCOPYW
+	CALL	LDDVD16
+	CALL	PRDEC32
+	CALL	PRCRLF
+	CALL	FILRET
+	CALL	MEASURE
+	LD	(BASE),HL
+	LD	DE,MBASE
+	CALL	PRSTR
+	LD	DE,MW
+	CALL	PRSTR
+	LD	HL,VREPS
+	CALL	LDDVD16
+	CALL	PRDEC32
+	LD	DE,MD
+	CALL	PRSTR
+	LD	HL,BASE
+	CALL	LDDVD16
+	CALL	PRDEC32
+	CALL	PRCRLF
+SROW:
+	LD	HL,(TABP)
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	A,D
+	OR	E
+	RET	Z
+	LD	(NMPTR),DE
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	(VPATP),DE
+	LD	A,(HL)
+	LD	(VPLEN),A
+	INC	HL
+	LD	A,(HL)
+	LD	(VSETUP),A
+	INC	HL
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	(VBC),DE
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	(VDE),DE
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	(VHL),DE
+	LD	A,(HL)
+	LD	(VA),A
+	INC	HL
+	LD	(TABP),HL
+	CALL	FILLP
+	LD	A,(VSETUP)
+	AND	1
+	JR	Z,SNIX
+	LD	IX,SCRATCH
+SNIX:
+	CALL	MEASURE
+	LD	DE,(BASE)
+	OR	A
+	SBC	HL,DE
+	LD	(DELTA),HL
+	LD	DE,MROW
+	CALL	PRSTR
+	LD	DE,(NMPTR)
+	CALL	PRSTR
+	LD	DE,MW
+	CALL	PRSTR
+	LD	HL,VREPS
+	CALL	LDDVD16
+	CALL	PRDEC32
+	LD	DE,MD
+	CALL	PRSTR
+	LD	HL,DELTA
+	CALL	LDDVD16
+	CALL	PRDEC32
+	LD	DE,MT
+	CALL	PRSTR
+	CALL	CALCPER3
+	CALL	PRDEC32
+	CALL	PRCRLF
+	JR	SROW
+
+; CALCPER3: DVD32 = (DELTA) * 28000 / (VCOPYW) /
+; (VREPS) = cycles per instruction x 1000 (floor).
+; (delta ticks * 28.0 cycles/tick * 1000, divided by
+; copies and by reps; sequential integer division by
+; copies then reps equals division by their product.)
+CALCPER3:
+	LD	HL,DELTA
+	CALL	LDDVD16
+	LD	HL,28000
+	CALL	MUL32X16
+	LD	DE,(VCOPYW)
+	CALL	DIVMOD32
+	LD	DE,(VREPS)
+	CALL	DIVMOD32
+	RET
+
+;---------------------------------------------------------------
+; FILLP: fill BLOCK with (VCOPYW) copies of the
+; pattern at (VPATP), (VPLEN) bytes each, then a RET.
+; FILRET: BLOCK becomes a bare RET (empty baseline).
+FILLP:
+	LD	HL,BLOCK
+	LD	A,(VCOPYW)
+	LD	B,A
+FP1:
+	LD	DE,(VPATP)
+	LD	A,(VPLEN)
+	LD	C,A
+FP2:
+	LD	A,(DE)
+	LD	(HL),A
+	INC	DE
+	INC	HL
+	DEC	C
+	JR	NZ,FP2
+	DJNZ	FP1
+	LD	(HL),0C9H
+	RET
+FILRET:
+	LD	HL,BLOCK
+	LD	(HL),0C9H
+	RET
+
+; DOCALL: call BLOCK, preserving all registers.
+DOCALL:
+	PUSH	HL
+	LD	HL,BLOCK
+	EX	(SP),HL
+	RET
+
+; MEASURE: run BLOCK (VREPS) times with the stashed
+; operands. Returns HL = timer tick delta.
+; (Copied from ZBTMUL2, hardware-proven.)
+MEASURE:
+	DI
+	CALL	RDTIM
+	LD	(T0),BC
+	LD	BC,(VBC)
+	LD	DE,(VDE)
+	LD	HL,(VHL)
+	LD	A,(VA)
+	EXX
+	LD	DE,(VREPS)
+	EXX
+MLP:
+	CALL	DOCALL
+	EXX
+	DEC	DE
+	LD	A,D
+	OR	E
+	EXX
+	JR	Z,MDONE
+	LD	A,(VA)
+	JR	MLP
+MDONE:
+	CALL	RDTIM
+	EI
+	LD	HL,(T0)
+	EX	DE,HL
+	LD	H,B
+	LD	L,C
+	OR	A
+	SBC	HL,DE
+	RET
+
+; RDTIM: 16-bit system timer into BC, rollover-safe.
+RDTIM:
+	IN	A,(TIML)
+	LD	C,A
+	IN	A,(TIMH)
+	LD	B,A
+	IN	A,(TIML)
+	CP	C
+	JR	NZ,RDTIM
+	RET
+
+; MUL32X16: DVD32 = DVD32 x HL (32-bit truncated).
+MUL32X16:
+	LD	(MULT),HL
+	LD	HL,DVD32
+	LD	DE,MC32
+	LD	BC,4
+	LDIR
+	LD	HL,DVD32
+	LD	B,4
+	XOR	A
+M32Z:
+	LD	(HL),A
+	INC	HL
+	DJNZ	M32Z
+	LD	B,16
+M32L:
+	LD	HL,(MULT)
+	SRL	H
+	RR	L
+	LD	(MULT),HL
+	JR	NC,M32S
+	PUSH	BC
+	LD	HL,DVD32
+	LD	DE,MC32
+	LD	B,4
+	OR	A
+M32A:
+	LD	A,(DE)
+	ADC	A,(HL)
+	LD	(HL),A
+	INC	DE
+	INC	HL
+	DJNZ	M32A
+	POP	BC
+M32S:
+	LD	IX,MC32
+	SLA	(IX+0)
+	RL	(IX+1)
+	RL	(IX+2)
+	RL	(IX+3)
+	DJNZ	M32L
+	RET
+
+; DIVMOD32: DVD32 = DVD32 / DE, HL = remainder.
+DIVMOD32:
+	LD	HL,0
+	LD	B,32
+	LD	IX,DVD32
+DVLP:
+	SLA	(IX+0)
+	RL	(IX+1)
+	RL	(IX+2)
+	RL	(IX+3)
+	RL	L
+	RL	H
+	JR	C,DVSUB
+	LD	A,H
+	CP	D
+	JR	C,DVNEXT
+	JR	NZ,DVSUB
+	LD	A,L
+	CP	E
+	JR	C,DVNEXT
+DVSUB:
+	LD	A,L
+	SUB	E
+	LD	L,A
+	LD	A,H
+	SBC	A,D
+	LD	H,A
+	SET	0,(IX+0)
+DVNEXT:
+	DJNZ	DVLP
+	RET
+
+;---------------------------------------------------------------
+; LDDVD16: load DVD32 from the 16-bit variable at HL.
+LDDVD16:
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	LD	(DVD32),DE
+	XOR	A
+	LD	(DVD32+2),A
+	LD	(DVD32+3),A
+	RET
+
+PRSTR:
+	LD	C,09H
+	JP	BDOS
+PRCRLF:
+	LD	DE,MSGCRLF
+	LD	C,09H
+	JP	BDOS
+
+; PRDEC32: print DVD32 as unsigned decimal.
+PRDEC32:
+	LD	B,0
+PDC1:
+	LD	DE,10
+	PUSH	BC
+	CALL	DIVMOD32
+	POP	BC
+	LD	A,L
+	ADD	A,'0'
+	PUSH	AF
+	INC	B
+	LD	HL,DVD32
+	LD	A,(HL)
+	INC	HL
+	OR	(HL)
+	INC	HL
+	OR	(HL)
+	INC	HL
+	OR	(HL)
+	JR	NZ,PDC1
+PDC2:
+	POP	AF
+	LD	E,A
+	LD	C,02H
+	PUSH	BC
+	CALL	BDOS
+	POP	BC
+	DJNZ	PDC2
+	RET
+
+;---------------------------------------------------------------
+MSGHDR:
+	DB	'ZBTBIAS2 - COPY-COUNT BIAS DISCRIMINATION',13,10,'$'
+MSGFTR:
+	DB	'END',13,10,'$'
+MSGCRLF:
+	DB	13,10,'$'
+MCOPY:
+	DB	'COPY $'
+MBASE:
+	DB	'BASE$'
+MROW:
+	DB	'ROW $'
+MW:
+	DB	' W=$'
+MD:
+	DB	' D=$'
+MT:
+	DB	' T=$'
+
+NNOP:
+	DB	'NOP$'
+NLDBC:
+	DB	'LDBC$'
+NADAB:
+	DB	'ADAB$'
+NINCB:
+	DB	'INCB$'
+NINBC:
+	DB	'INBC$'
+NADHL:
+	DB	'ADHL$'
+NMULUB:
+	DB	'MULUB$'
+NMULUW:
+	DB	'MULUW$'
+
+PTNOP:
+	DB	00H
+PTLDBC:
+	DB	41H
+PTADAB:
+	DB	80H
+PTINCB:
+	DB	04H
+PTINBC:
+	DB	03H
+PTADHL:
+	DB	09H
+PTMULUB:
+	DB	0EDH,0C1H
+PTMULUW:
+	DB	0EDH,0C3H
+
+;---------------------------------------------------------------
+TABP:
+	DS	2
+NMPTR:
+	DS	2
+VPATP:
+	DS	2
+VPLEN:
+	DS	1
+VSETUP:
+	DS	1
+VBC:
+	DS	2
+VDE:
+	DS	2
+VHL:
+	DS	2
+VA:
+	DS	1
+VREPS:
+	DS	2
+VCOPYW:
+	DS	2
+T0:
+	DS	2
+BASE:
+	DS	2
+DELTA:
+	DS	2
+DVD32:
+	DS	4
+MC32:
+	DS	4
+MULT:
+	DS	2
+SCRATCH:
+	DS	16
+BLOCK:
+	DS	256
+
+;---------------------------------------------------------------
+; Row tables. Record: DW name, DW pattern, DB plen,
+; DB setup, DW BC, DW DE, DW HL, DB A. Zero-terminated.
+; (Identical to ZBTBIAS TABS1 / TABS3.)
+TABS1:
+	DW	NMULUB
+	DW	PTMULUB
+	DB	2,0
+	DW	03400H,00000H,00000H
+	DB	12H
+	DW	NMULUW
+	DW	PTMULUW
+	DB	2,0
+	DW	00456H,00000H,00123H
+	DB	0
+	DW	NNOP
+	DW	PTNOP
+	DB	1,0
+	DW	0,0,0
+	DB	0
+	DW	NLDBC
+	DW	PTLDBC
+	DB	1,0
+	DW	0,0,0
+	DB	0
+	DW	NADAB
+	DW	PTADAB
+	DB	1,0
+	DW	03400H,00000H,00000H
+	DB	12H
+	DW	NINCB
+	DW	PTINCB
+	DB	1,0
+	DW	03400H,00000H,00000H
+	DB	0
+	DW	NINBC
+	DW	PTINBC
+	DB	1,0
+	DW	00456H,00000H,00000H
+	DB	0
+	DW	NADHL
+	DW	PTADHL
+	DB	1,0
+	DW	00456H,00000H,00123H
+	DB	0
+	DW	0
+TABS3:
+	DW	NMULUB
+	DW	PTMULUB
+	DB	2,0
+	DW	03400H,00000H,00000H
+	DB	12H
+	DW	NMULUW
+	DW	PTMULUW
+	DB	2,0
+	DW	00456H,00000H,00123H
+	DB	0
+	DW	0
+
+	END
